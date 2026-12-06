@@ -15,11 +15,24 @@ function normalized(text: string | null | undefined): string {
 
 export function composerText(): string {
   const el = query("composer") as HTMLElement | null;
-  return el?.textContent ?? "";
+  return el ? readComposer(el) : "";
 }
 
 export function composerIsEmpty(): boolean {
   return normalized(composerText()).length === 0;
+}
+
+function readComposer(el: HTMLElement): string {
+  return el.innerText ?? el.textContent ?? "";
+}
+
+function canonicalPrompt(text: string): string {
+  return text.replace(/\r\n?/g, "\n").trim();
+}
+
+export function composerMatchesPrompt(text: string): boolean {
+  const expected = canonicalPrompt(text);
+  return expected.length > 0 && canonicalPrompt(composerText()) === expected;
 }
 
 function focusComposer(el: HTMLElement): void {
@@ -32,13 +45,6 @@ function focusComposer(el: HTMLElement): void {
     range.collapse(false);
     selection.addRange(range);
   }
-}
-
-function clearComposer(el: HTMLElement): void {
-  if (normalized(el.textContent).length === 0) return;
-  focusComposer(el);
-  document.execCommand("selectAll", false);
-  document.execCommand("delete", false);
 }
 
 function nextFrame(): Promise<void> {
@@ -121,22 +127,28 @@ export async function insertPrompt(
   }
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
 
-  const want = normalized(text).length;
+  if (composerMatchesPrompt(text)) return { ok: true, strategy: "staged" };
+  if (!composerIsEmpty()) return { ok: false, error: "the composer has your draft in it" };
+
   for (const [name, strategy] of STRATEGIES) {
     if (isCancelled()) return { ok: false, error: "insert cancelled" };
     focusComposer(el);
-    clearComposer(el);
     await nextFrame();
     if (isCancelled()) return { ok: false, error: "insert cancelled" };
-    if (!strategy(el, text)) continue;
+    if (query("composer") !== el || !composerIsEmpty()) {
+      return { ok: false, error: "composer changed before insertion" };
+    }
+    const attempted = strategy(el, text);
     await nextFrame();
     if (isCancelled()) return { ok: false, error: "insert cancelled" };
-    const got = normalized(el.textContent).length;
-    if (got >= Math.floor(want * 0.98)) {
-      log.debug(`insertPrompt ok via ${name} (${got}/${want} chars)`);
+    if (query("composer") !== el) return { ok: false, error: "composer replaced during insertion" };
+    if (attempted && composerMatchesPrompt(text)) {
+      log.debug(`insertPrompt ok via ${name}`);
       return { ok: true, strategy: name };
     }
-    log.debug(`insertPrompt via ${name} incomplete (${got}/${want} chars)`);
+    if (!composerIsEmpty()) {
+      return { ok: false, error: "incomplete insertion; draft preserved" };
+    }
   }
   return { ok: false, error: "no insertion strategy stuck" };
 }
