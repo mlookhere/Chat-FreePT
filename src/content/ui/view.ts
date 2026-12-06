@@ -120,7 +120,7 @@ export function renderPanelShell(body: string): string {
   return `
     <div class="cfpt-panel-head">
       <strong>Chat FreePT</strong>
-      <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Return to the native ChatGPT composer">${airplaneSvg()}<span>Native</span></button>
+      <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
     </div>
     <div class="cfpt-body">${body}</div>
   `;
