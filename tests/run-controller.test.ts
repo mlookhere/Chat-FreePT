@@ -502,6 +502,9 @@ describe("RunController recovery and disposal", () => {
     controller.dispose();
   });
 
+});
+
+describe("RunController cancellation and draft protection", () => {
   it("cancels a pending cooldown when disposed", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(20_000);
