@@ -501,7 +501,6 @@ describe("RunController recovery and disposal", () => {
     expect(controller.state.errorCode).toBe("rate-limited");
     controller.dispose();
   });
-
 });
 
 describe("RunController cancellation and draft protection", () => {
