@@ -23,6 +23,12 @@ export function composerIsEmpty(): boolean {
 }
 
 function readComposer(el: HTMLElement): string {
+  // ProseMirror stores each pasted line in a paragraph, including blank lines.
+  // textContent alone concatenates them; innerText can add layout-dependent breaks.
+  const nodes = Array.from(el.childNodes);
+  if (nodes.length && nodes.every((node) => node instanceof HTMLParagraphElement)) {
+    return nodes.map((node) => node.textContent ?? "").join("\n");
+  }
   return el.innerText ?? el.textContent ?? "";
 }
 
