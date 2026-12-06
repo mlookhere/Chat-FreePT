@@ -209,68 +209,75 @@ export class RunController {
 
     switch (event.event) {
       case "generation-start":
-        this.clearNetworkSettleTimer();
-        this.clearReloadRecoveryTimer();
-        this.networkCompletedCurrentTurn = false;
-        if (
-          this.state.status === "sending" ||
-          this.state.status === "streaming" ||
-          this.state.status === "cooldown" ||
-          this.state.status === "awaiting_user" ||
-          (this.state.status === "paused" &&
-            this.state.lastLifecycleSignal === "generation-interrupted")
-        ) {
-          this.dispatch({ type: "STREAM_STARTED" });
-        }
+        this.onGenerationStart();
         return;
       case "generation-interrupted":
-        this.clearNetworkSettleTimer();
-        if (this.maybeContinueGitHubPermission()) return;
-        if (
-          this.state.phase === "planning" ||
-          this.state.phase === "developing" ||
-          this.state.phase === "plan_ready"
-        ) {
-          this.dispatch({ type: "STREAM_INTERRUPTED", reason: "Generation stopped in ChatGPT" });
-          this.scheduleInterruptedRecovery();
-        }
+        this.onGenerationInterrupted();
         return;
-      case "generation-complete": {
-        this.clearNetworkSettleTimer();
-        if (this.detectMaxLength()) return;
-        if (this.state.status !== "sending" && this.state.status !== "streaming") return;
-        this.networkCompletedCurrentTurn = true;
-        const markerText = event.marker?.text ?? "";
-        this.dispatch({
-          type: "REPLY_COMPLETE",
-          marker: markerText ? parseMarker(markerText) : null,
-          text: markerText,
-          assistantKey: `network:${event.requestId ?? "complete"}`,
-        });
+      case "generation-complete":
+        this.onGenerationComplete(event);
         return;
-      }
       case "stream-status":
-        if (
-          event.status === "COMPLETE" &&
-          (this.state.status === "sending" || this.state.status === "streaming")
-        ) {
+        if (event.status === "COMPLETE" && this.isReplyInProgress()) {
           this.scheduleNetworkSettleFallback(event.requestId ?? "status");
         }
         return;
       case "generation-aborted":
-        this.clearNetworkSettleTimer();
-        if (this.maybeContinueGitHubPermission()) return;
-        if (this.state.status === "sending" || this.state.status === "streaming") {
-          this.dispatch({
-            type: "STREAM_INTERRUPTED",
-            reason: event.reason
-              ? `Generation interrupted (${event.reason})`
-              : "Generation interrupted",
-          });
-          this.scheduleInterruptedRecovery();
-        }
+        this.onGenerationAborted(event);
         return;
     }
+  }
+
+  private isReplyInProgress(): boolean {
+    return this.state.status === "sending" || this.state.status === "streaming";
+  }
+
+  private onGenerationStart(): void {
+    this.clearNetworkSettleTimer();
+    this.clearReloadRecoveryTimer();
+    this.networkCompletedCurrentTurn = false;
+    const status = this.state.status;
+    if (
+      this.isReplyInProgress() ||
+      status === "cooldown" ||
+      status === "awaiting_user" ||
+      (status === "paused" && this.state.lastLifecycleSignal === "generation-interrupted")
+    ) {
+      this.dispatch({ type: "STREAM_STARTED" });
+    }
+  }
+
+  private onGenerationInterrupted(): void {
+    this.clearNetworkSettleTimer();
+    if (this.maybeContinueGitHubPermission()) return;
+    const phase = this.state.phase;
+    if (phase === "planning" || phase === "developing" || phase === "plan_ready") {
+      this.dispatch({ type: "STREAM_INTERRUPTED", reason: "Generation stopped in ChatGPT" });
+      this.scheduleInterruptedRecovery();
+    }
+  }
+
+  private onGenerationComplete(event: ChatStateEvent): void {
+    this.clearNetworkSettleTimer();
+    if (this.detectMaxLength() || !this.isReplyInProgress()) return;
+    this.networkCompletedCurrentTurn = true;
+    const markerText = event.marker?.text ?? "";
+    this.dispatch({
+      type: "REPLY_COMPLETE",
+      marker: markerText ? parseMarker(markerText) : null,
+      text: markerText,
+      assistantKey: `network:${event.requestId ?? "complete"}`,
+    });
+  }
+
+  private onGenerationAborted(event: ChatStateEvent): void {
+    this.clearNetworkSettleTimer();
+    if (this.maybeContinueGitHubPermission() || !this.isReplyInProgress()) return;
+    this.dispatch({
+      type: "STREAM_INTERRUPTED",
+      reason: event.reason ? `Generation interrupted (${event.reason})` : "Generation interrupted",
+    });
+    this.scheduleInterruptedRecovery();
   }
 
   private scheduleNetworkSettleFallback(requestId: string): void {
@@ -412,6 +419,29 @@ export class RunController {
 
   private reconcileLiveState(now: number): void {
     if (this.networkCompletedCurrentTurn && this.state.status === "awaiting_user") return;
+    this.reportLiveState();
+    if (this.state.status === "cooldown") {
+      this.repairCooldown();
+      return;
+    }
+    if (!this.isReplyInProgress() && this.state.status !== "awaiting_user") {
+      this.resetObservedAssistant();
+      return;
+    }
+    if (this.watcher.isStreaming()) {
+      this.resetObservedAssistant();
+      if (this.isReplyInProgress()) this.dispatch({ type: "STREAM_STARTED" });
+      return;
+    }
+    const message = lastMessageRole() === "assistant" ? lastAssistantMessage() : null;
+    if (!message || !this.isFreshAssistant(message)) {
+      this.resetObservedAssistant();
+      return;
+    }
+    this.observeAssistant(message, now);
+  }
+
+  private reportLiveState(): void {
     const liveAssistant = lastAssistantMessage();
     this.onDiagnosticEvent({
       kind: "reconcile",
@@ -425,39 +455,9 @@ export class RunController {
         toolVisible: toolCallIndicatorVisible(),
       },
     });
-    if (this.state.status === "cooldown") {
-      this.repairCooldown();
-      return;
-    }
+  }
 
-    const canObserveReply =
-      this.state.status === "sending" ||
-      this.state.status === "streaming" ||
-      this.state.status === "awaiting_user";
-    if (!canObserveReply) {
-      this.resetObservedAssistant();
-      return;
-    }
-
-    if (this.watcher.isStreaming()) {
-      this.resetObservedAssistant();
-      if (this.state.status === "sending" || this.state.status === "streaming") {
-        this.dispatch({ type: "STREAM_STARTED" });
-      }
-      return;
-    }
-
-    if (lastMessageRole() !== "assistant") {
-      this.resetObservedAssistant();
-      return;
-    }
-
-    const message = lastAssistantMessage();
-    if (!message || !this.isFreshAssistant(message)) {
-      this.resetObservedAssistant();
-      return;
-    }
-
+  private observeAssistant(message: AssistantMessage, now: number): void {
     const marker = parseMarker(message.text);
     if (marker) {
       this.resetObservedAssistant();
