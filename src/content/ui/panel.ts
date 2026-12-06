@@ -400,6 +400,14 @@ export class Panel {
       case "copyhandoff":
         this.copyHandoff(target);
         break;
+      default:
+        this.onSecondaryAction(target);
+        break;
+    }
+  }
+
+  private onSecondaryAction(target: HTMLElement): void {
+    switch (target.dataset["action"]) {
       case "showqueue":
         this.showQueueEditor();
         break;
