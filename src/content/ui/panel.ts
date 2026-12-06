@@ -29,17 +29,6 @@ interface OnboardingState {
   setupShown: boolean;
 }
 
-const FREEPT_INPUT_EVENTS = [
-  "keydown",
-  "keyup",
-  "beforeinput",
-  "input",
-  "paste",
-  "compositionstart",
-  "compositionupdate",
-  "compositionend",
-] as const;
-
 const ONBOARDING_KEY = "cfpt:onboarding:v1";
 const DEFAULT_ONBOARDING: OnboardingState = {
   setupShown: false,
@@ -51,7 +40,7 @@ function normalizeOnboarding(value: unknown): OnboardingState {
   return { setupShown: candidate.setupShown === true };
 }
 
-/** Native-feeling launcher plus an in-place extended composer that replaces ChatGPT's visible bar. */
+/** Native launcher and additive controls; ChatGPT retains its own editor. */
 export class Panel {
   private readonly host: HTMLSpanElement;
   private readonly launcherShadow: ShadowRoot;
@@ -69,7 +58,6 @@ export class Panel {
   private mountQueued = false;
   private disposed = false;
   private onboarding = { ...DEFAULT_ONBOARDING };
-  private lastIntegratedField: HTMLInputElement | HTMLTextAreaElement | null = null;
   private diagnosticsStatus: DiagnosticsStatus = { recording: false, records: 0, dropped: 0 };
 
   constructor(private readonly hooks: PanelHooks) {
@@ -85,9 +73,7 @@ export class Panel {
     this.takeoverBackdropEl = overlay.backdrop;
     this.panelEl = overlay.panel;
     this.setupBackdropEl = overlay.setup;
-    this.nativeComposer = new NativeComposerHost(this.overlayHost, () =>
-      this.focusIntegratedSurface(),
-    );
+    this.nativeComposer = new NativeComposerHost(this.overlayHost);
 
     this.bindEvents();
     this.mountObserver = new MutationObserver(() => this.scheduleMount());
@@ -109,7 +95,7 @@ export class Panel {
   }
 
   withNativeComposerAccess<T>(task: () => Promise<T>): Promise<T> {
-    return this.nativeComposer.withAutomationAccess(task);
+    return task();
   }
 
   toggle(force?: boolean): void {
@@ -122,11 +108,8 @@ export class Panel {
     this.launcher.setAttribute("aria-label", show ? "Close Chat FreePT" : "Open Chat FreePT");
     if (show) {
       this.mount();
-      this.nativeComposer.activate();
-      queueMicrotask(() => this.focusIntegratedSurface());
     } else {
       this.setupBackdropEl.classList.add("cfpt-hidden");
-      this.nativeComposer.restore();
     }
   }
 
@@ -151,11 +134,6 @@ export class Panel {
     this.disposed = true;
     this.mountObserver.disconnect();
     this.themeObserver.disconnect();
-    window.removeEventListener("focusin", this.guardNativeFocusCapture, true);
-    for (const type of FREEPT_INPUT_EVENTS) {
-      window.removeEventListener(type, this.isolateFreePtInputCapture, true);
-    }
-    this.nativeComposer.restore(false);
     this.host.remove();
     this.overlayHost.remove();
   }
@@ -236,7 +214,7 @@ export class Panel {
     const panel = document.createElement("div");
     panel.className = "cfpt-panel cfpt-hidden";
     panel.setAttribute("role", "region");
-    panel.setAttribute("aria-label", "Chat FreePT extended composer");
+    panel.setAttribute("aria-label", "Chat FreePT controls");
     backdrop.appendChild(panel);
     shadow.appendChild(backdrop);
 
@@ -254,11 +232,16 @@ export class Panel {
     this.shadow.addEventListener("pointerdown", (event) => this.stopComposerPropagation(event));
     this.shadow.addEventListener("mousedown", (event) => this.stopComposerPropagation(event));
     this.shadow.addEventListener("focusin", (event) => {
-      this.rememberIntegratedFocus(event);
       this.stopComposerPropagation(event);
     });
     this.shadow.addEventListener("beforeinput", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("input", (event) => this.stopComposerPropagation(event));
+    this.shadow.addEventListener("input", (event) => {
+      this.stopComposerPropagation(event);
+      const field = event.target;
+      if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+        this.persistProjectDraftField(field);
+      }
+    });
     this.shadow.addEventListener("paste", (event) => this.stopComposerPropagation(event));
     this.shadow.addEventListener("compositionstart", (event) =>
       this.stopComposerPropagation(event),
@@ -278,61 +261,6 @@ export class Panel {
     this.setupBackdropEl.addEventListener("click", (event) => {
       if (event.target === this.setupBackdropEl) void this.acknowledgeSetup();
     });
-    window.addEventListener("focusin", this.guardNativeFocusCapture, true);
-    for (const type of FREEPT_INPUT_EVENTS) {
-      window.addEventListener(type, this.isolateFreePtInputCapture, true);
-    }
-  }
-
-  private readonly isolateFreePtInputCapture = (event: Event): void => {
-    if (this.host.dataset["expanded"] !== "true") return;
-    const path = event.composedPath();
-    const fromFreePt = path.includes(this.overlayHost);
-    const fromGuardedNative = this.nativeComposer.isGuardedPath(path);
-    if (!fromFreePt && !fromGuardedNative) return;
-
-    if (event.type === "paste" && this.redirectPaste(event)) {
-      event.stopImmediatePropagation();
-      return;
-    }
-    if (fromFreePt && event.type === "input") {
-      const field = this.activeIntegratedTextField();
-      if (field) this.persistProjectDraftField(field);
-    }
-    if (event instanceof KeyboardEvent && event.key === "Escape") this.onKeyDown(event);
-    event.stopImmediatePropagation();
-  };
-
-  private redirectPaste(event: Event): boolean {
-    const field = this.activeIntegratedTextField();
-    const clipboardData = (event as ClipboardEvent).clipboardData;
-    if (!field || field.readOnly || field.disabled || !clipboardData) return false;
-
-    event.preventDefault();
-    const text = clipboardData.getData("text/plain");
-    const start = field.selectionStart ?? field.value.length;
-    const end = field.selectionEnd ?? start;
-    // Own the paste without emitting a composed synthetic input event. ChatGPT listens
-    // globally for composer input; re-dispatching here can re-enter its event machinery.
-    field.setRangeText(text, start, end, "end");
-    this.persistProjectDraftField(field);
-    this.lastIntegratedField = field;
-    field.focus({ preventScroll: true });
-    queueMicrotask(() => field.focus({ preventScroll: true }));
-    return true;
-  }
-
-  private activeIntegratedTextField(): HTMLInputElement | HTMLTextAreaElement | null {
-    const active = this.shadow.activeElement;
-    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return active;
-    return this.lastIntegratedField?.isConnected === true ? this.lastIntegratedField : null;
-  }
-
-  private rememberIntegratedFocus(event: Event): void {
-    const target = event.target;
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-      this.lastIntegratedField = target;
-    }
   }
 
   private persistProjectDraftField(field: HTMLInputElement | HTMLTextAreaElement): void {
@@ -343,31 +271,6 @@ export class Panel {
       repoName: this.refValue("reponame"),
       idea: this.refValue("idea"),
     });
-  }
-
-  private readonly guardNativeFocusCapture = (event: FocusEvent): void => {
-    if (this.host.dataset["expanded"] !== "true") return;
-    if (!this.nativeComposer.isGuardedTarget(event.target)) return;
-
-    event.stopImmediatePropagation();
-    const field = this.activeIntegratedTextField();
-    if (field) queueMicrotask(() => field.focus({ preventScroll: true }));
-  };
-
-  private focusIntegratedSurface(): void {
-    const target =
-      this.lastIntegratedField?.isConnected === true
-        ? this.lastIntegratedField
-        : (this.panelEl.querySelector<HTMLElement>(
-            '[data-ref="idea"], [data-ref="reply"], [data-ref="queue-next"], [data-ref="reponame"]',
-          ) ??
-          this.setupBackdropEl.querySelector<HTMLElement>("button, input, textarea") ??
-          this.panelEl.querySelector<HTMLElement>("button, input, textarea"));
-
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-      this.lastIntegratedField = target;
-    }
-    target?.focus({ preventScroll: true });
   }
 
   private stopComposerPropagation(event: Event): void {
@@ -421,7 +324,7 @@ export class Panel {
     this.host.dataset["onboarding"] = "tip";
     this.host.dataset["highlighted"] = "true";
     const tooltip = this.launcherShadow.querySelector<HTMLElement>("#cfpt-launcher-tooltip");
-    if (tooltip) tooltip.textContent = "Chat FreePT — click to extend this composer";
+    if (tooltip) tooltip.textContent = "Chat FreePT — open automation controls";
   }
 
   private showSetupPanel(): void {
@@ -460,7 +363,6 @@ export class Panel {
 
     this.nativeComposer.mountOverlay();
     this.nativeComposer.syncTheme();
-    if (this.host.dataset["expanded"] === "true") this.nativeComposer.activate();
   }
 
   private onClick(event: Event): void {
