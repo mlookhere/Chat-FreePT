@@ -136,27 +136,47 @@ export async function insertPrompt(
   if (composerMatchesPrompt(text)) return { ok: true, strategy: "staged" };
   if (!composerIsEmpty()) return { ok: false, error: "the composer has your draft in it" };
 
+  return tryInsertionStrategies(el, text, isCancelled);
+}
+
+async function tryInsertionStrategies(
+  el: HTMLElement,
+  text: string,
+  isCancelled: () => boolean,
+): Promise<InsertResult> {
   for (const [name, strategy] of STRATEGIES) {
-    if (isCancelled()) return { ok: false, error: "insert cancelled" };
-    focusComposer(el);
-    await nextFrame();
-    if (isCancelled()) return { ok: false, error: "insert cancelled" };
-    if (query("composer") !== el || !composerIsEmpty()) {
-      return { ok: false, error: "composer changed before insertion" };
-    }
-    const attempted = strategy(el, text);
-    await nextFrame();
-    if (isCancelled()) return { ok: false, error: "insert cancelled" };
-    if (query("composer") !== el) return { ok: false, error: "composer replaced during insertion" };
-    if (attempted && composerMatchesPrompt(text)) {
-      log.debug(`insertPrompt ok via ${name}`);
-      return { ok: true, strategy: name };
-    }
-    if (!composerIsEmpty()) {
-      return { ok: false, error: "incomplete insertion; draft preserved" };
-    }
+    const result = await attemptInsertion(el, text, name, strategy, isCancelled);
+    if (result) return result;
   }
   return { ok: false, error: "no insertion strategy stuck" };
+}
+
+async function attemptInsertion(
+  el: HTMLElement,
+  text: string,
+  name: string,
+  strategy: (el: HTMLElement, text: string) => boolean,
+  isCancelled: () => boolean,
+): Promise<InsertResult | null> {
+  if (isCancelled()) return { ok: false, error: "insert cancelled" };
+  focusComposer(el);
+  await nextFrame();
+  if (isCancelled()) return { ok: false, error: "insert cancelled" };
+  if (query("composer") !== el || !composerIsEmpty()) {
+    return { ok: false, error: "composer changed before insertion" };
+  }
+  const attempted = strategy(el, text);
+  await nextFrame();
+  if (isCancelled()) return { ok: false, error: "insert cancelled" };
+  if (query("composer") !== el) return { ok: false, error: "composer replaced during insertion" };
+  if (attempted && composerMatchesPrompt(text)) {
+    log.debug(`insertPrompt ok via ${name}`);
+    return { ok: true, strategy: name };
+  }
+  if (!composerIsEmpty()) {
+    return { ok: false, error: "incomplete insertion; draft preserved" };
+  }
+  return null;
 }
 
 function sendButtonReady(): HTMLButtonElement | null {
