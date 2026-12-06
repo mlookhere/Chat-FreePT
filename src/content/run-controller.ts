@@ -13,7 +13,7 @@ import { cooldownRemainingMs, isActive, reduce } from "../common/state-machine";
 import { saveRun } from "../common/storage";
 import type { BgRequest, RunState, Settings } from "../common/types";
 import { subscribeChatState, type ChatStateEvent } from "./chat-state";
-import { clickSend, composerIsEmpty, insertPrompt } from "./composer";
+import { clickSend, composerIsEmpty, composerMatchesPrompt, insertPrompt } from "./composer";
 import type { ControllerDiagnosticEvent } from "./diagnostics";
 import { isExtensionContextInvalidated } from "./extension-context";
 import { scanPageSignals } from "./page-signals";
@@ -619,10 +619,12 @@ export class RunController {
     if (this.detectMaxLength()) return;
     if (!(await this.composerAvailable())) return;
     if (this.detectMaxLength()) return;
-    if (!(await this.composerDraftSafe(kind))) return;
+    const prompt = this.buildPrompt(kind, text);
+    if (!(await this.composerDraftSafe(kind, prompt))) return;
+    if (this.insertionCancelled()) return;
 
-    const inserted = await insertPrompt(this.buildPrompt(kind, text), () => this.disposed);
-    if (this.disposed) return;
+    const inserted = await insertPrompt(prompt, () => this.insertionCancelled());
+    if (this.insertionCancelled()) return;
     if (!inserted.ok) {
       this.dispatch({ type: "INSERT_FAIL", detail: inserted.error ?? "unknown" });
       return;
@@ -645,18 +647,22 @@ export class RunController {
     return false;
   }
 
-  private async composerDraftSafe(kind: PromptKind): Promise<boolean> {
+  private insertionCancelled(): boolean {
+    return this.disposed || this.state.status !== "inserting";
+  }
+
+  private async composerDraftSafe(kind: PromptKind, prompt: string): Promise<boolean> {
     const delayed = kind !== "plan" && kind !== "develop" && kind !== "user_text";
     if (!delayed) return true;
 
     for (let retry = 0; retry <= COMPOSER_BUSY_RETRIES; retry += 1) {
-      if (composerIsEmpty()) return true;
+      if (this.insertionCancelled()) return false;
+      if (composerIsEmpty() || composerMatchesPrompt(prompt)) return true;
       if (retry === COMPOSER_BUSY_RETRIES) {
         this.dispatch({ type: "INSERT_FAIL", detail: "the composer has your draft in it" });
         return false;
       }
       await sleep(COMPOSER_BUSY_WAIT_MS);
-      if (this.disposed) return false;
     }
     return false;
   }
