@@ -193,3 +193,58 @@ describe("composer launcher target", () => {
     expect(queryGuideTarget("composerPlusButton")?.dataset["testid"]).toBe("composer-plus-btn");
   });
 });
+
+describe("active conversation isolation", () => {
+  function mountPanes(): void {
+    document.body.innerHTML = [
+      '<div data-app-shell-active-page="false" style="display:none">',
+      CHATGPT_FIXTURE.replace('data-message-id="a2"', 'data-message-id="old"'),
+      "</div>",
+      '<div data-app-shell-active-page="true">',
+      CHATGPT_FIXTURE.replace('data-message-id="a2"', 'data-message-id="active"'),
+      "</div>",
+    ].join("");
+  }
+
+  it("scopes composer, send and transcript to the active app-shell pane", () => {
+    mountPanes();
+    const active = document.querySelector('[data-app-shell-active-page="true"]');
+    expect(active?.contains(query("composer"))).toBe(true);
+    expect(active?.contains(query("sendButton"))).toBe(true);
+    expect(active?.contains(queryGuideTarget("composerPlusButton"))).toBe(true);
+    expect(queryLast("assistantMessage")?.getAttribute("data-message-id")).toBe("active");
+    expect(queryAll("assistantMessage")).toHaveLength(2);
+  });
+
+  it("follows a pane switch without requiring a document reload", () => {
+    mountPanes();
+    const first = document.querySelector<HTMLElement>('[data-app-shell-active-page="false"]')!;
+    const second = document.querySelector<HTMLElement>('[data-app-shell-active-page="true"]')!;
+    first.style.display = "";
+    first.setAttribute("data-app-shell-active-page", "true");
+    second.style.display = "none";
+    second.setAttribute("data-app-shell-active-page", "false");
+    expect(first.contains(query("composer"))).toBe(true);
+    expect(queryLast("assistantMessage")?.getAttribute("data-message-id")).toBe("old");
+  });
+
+  it("fails closed during ambiguous active-pane transitions", () => {
+    mountPanes();
+    const first = document.querySelector<HTMLElement>('[data-app-shell-active-page="false"]')!;
+    first.setAttribute("data-app-shell-active-page", "true");
+    expect(query("composer")).toBeNull();
+    expect(query("sendButton")).toBeNull();
+    expect(queryLast("assistantMessage")).toBeNull();
+    expect(queryGuideTarget("composerPlusButton")).toBeNull();
+    expect(healthCheck().missing).toContain("composer");
+  });
+
+  it("recognizes a unique visible pane on older multi-pane layouts", () => {
+    mountPanes();
+    document
+      .querySelectorAll("[data-app-shell-active-page]")
+      .forEach((pane) => pane.removeAttribute("data-app-shell-active-page"));
+    expect(queryLast("assistantMessage")?.getAttribute("data-message-id")).toBe("active");
+    expect(query("composer")).not.toBeNull();
+  });
+});
