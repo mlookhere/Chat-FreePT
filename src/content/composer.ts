@@ -22,18 +22,34 @@ export function composerIsEmpty(): boolean {
   return normalized(composerText()).length === 0;
 }
 
+function readInline(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.nodeValue ?? "";
+  if (!(node instanceof Element)) return "";
+  if (node.tagName === "BR") {
+    return node.classList.contains("ProseMirror-trailingBreak") ? "" : "\n";
+  }
+  return Array.from(node.childNodes, readInline).join("");
+}
+
+function readBlock(node: Node): string {
+  if (node.childNodes.length === 1 && node.firstChild instanceof HTMLBRElement) return "";
+  return readInline(node);
+}
+
 function readComposer(el: HTMLElement): string {
-  // ProseMirror stores each pasted line in a paragraph, including blank lines.
-  // textContent alone concatenates them; innerText can add layout-dependent breaks.
+  // ProseMirror can represent line breaks with paragraphs or inline hardBreak nodes.
   const nodes = Array.from(el.childNodes);
-  if (nodes.length && nodes.every((node) => node instanceof HTMLParagraphElement)) {
-    return nodes.map((node) => node.textContent ?? "").join("\n");
+  if (
+    nodes.length &&
+    nodes.every((node) => node instanceof HTMLElement && /^(P|DIV)$/.test(node.tagName))
+  ) {
+    return nodes.map(readBlock).join("\n");
   }
   return el.innerText ?? el.textContent ?? "";
 }
 
 function canonicalPrompt(text: string): string {
-  return text.replace(/\r\n?/g, "\n").trim();
+  return text.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").trim();
 }
 
 export function composerMatchesPrompt(text: string): boolean {
@@ -55,7 +71,7 @@ function focusComposer(el: HTMLElement): void {
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
-    requestAnimationFrame(() => setTimeout(resolve, 50));
+    setTimeout(resolve, 50);
   });
 }
 
