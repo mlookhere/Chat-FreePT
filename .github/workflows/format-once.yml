@@ -1,0 +1,33 @@
+name: Temporary source formatting
+
+on:
+  push:
+    branches:
+      - work/176-safe-staged-composer
+
+permissions:
+  contents: write
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: work/176-safe-staged-composer
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install prettier --write src/content/composer.ts
+      - run: npm run format:check
+      - name: Commit formatted source and remove temporary workflow
+        run: |
+          rm .github/workflows/format-once.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/content/composer.ts .github/workflows/format-once.yml
+          git commit -m "style: apply repository formatter"
+          git push origin HEAD:work/176-safe-staged-composer
