@@ -230,6 +230,21 @@ function waitFor<T>(
   });
 }
 
+function submitNativeButton(button: HTMLButtonElement): void {
+  const form = button.form;
+  if (
+    button.type === "submit" &&
+    form &&
+    form === query("composer")?.closest("form") &&
+    form.matches('form[data-chatgpt-composer], form[data-type="unified-composer"]') &&
+    typeof form.requestSubmit === "function"
+  ) {
+    form.requestSubmit(button);
+    return;
+  }
+  button.click();
+}
+
 export interface SendResult {
   ok: boolean;
   error?: string;
@@ -248,7 +263,8 @@ export async function clickSend(
     const btn = await waitFor(sendButtonReady, 8000, 150, isCancelled);
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (!btn) return { ok: false, error: "send button never became ready" };
-    btn.click();
+    if (sendButtonReady() !== btn) return { ok: false, error: "send button changed" };
+    submitNativeButton(btn);
     const confirmed = await waitFor(
       () => (composerIsEmpty() || isStreaming() ? true : null),
       5000,
