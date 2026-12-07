@@ -55,7 +55,7 @@ function lifecycleLabel(signal: string): string {
 function esc(text: string): string {
   const div = document.createElement("div");
   div.textContent = text;
-  return div.innerHTML;
+  return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function canQueueNext(state: RunState): boolean {
@@ -110,6 +110,12 @@ export function panelViewKey(state: RunState, passive: boolean): string {
     state.lastMarker?.status ?? "",
     state.lastMarker?.item ?? "",
     state.lastMarker?.url ?? "",
+    state.lastMarker?.branch ?? "",
+    state.lastMarker?.issue ?? "",
+    state.lastMarker?.pr ?? "",
+    state.lastMarker?.ci ?? "",
+    state.lastMarker?.checks ?? "",
+    state.lastMarker?.actions ?? "",
     state.lastLifecycleSignal ?? "",
     queuedMessages(state).join("\u001f"),
     String(passive),
@@ -247,23 +253,44 @@ function automationControlsHtml(state: RunState): string {
   `;
 }
 
+function checkpointLink(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && url.hostname === "github.com" && !url.username && !url.password) {
+      return `<a class="cfpt-link" href="${esc(url.href)}" target="_blank" rel="noreferrer noopener">${esc(value)}</a>`;
+    }
+  } catch {
+    // Unverified or malformed URLs are displayed as text, never as clickable links.
+  }
+  return esc(value);
+}
+
 function checkpointHtml(state: RunState): string {
   if (!state.repo) return "";
   const queueDepth = queuedMessages(state).length;
   const marker = state.lastMarker?.status ? markerLabel(state.lastMarker.status) : "None";
   const item = state.lastMarker?.item ?? "None";
   const lifecycle = state.lastLifecycleSignal ? lifecycleLabel(state.lastLifecycleSignal) : "None";
-  const markerUrl = state.lastMarker?.url ?? "";
-  const url = /^https:\/\/github\.com\//i.test(markerUrl)
-    ? `<a class="cfpt-link" href="${esc(markerUrl)}" target="_blank" rel="noreferrer noopener">${esc(markerUrl)}</a>`
-    : esc(markerUrl || "None");
+  const metadata = state.lastMarker;
+  const links = [
+    ["Issue", metadata?.issue],
+    ["PR", metadata?.pr],
+    ["Actions", metadata?.actions],
+    ["Reference", metadata?.url],
+  ]
+    .filter((entry) => Boolean(entry[1]))
+    .map(([label, url]) => `<p class="cfpt-note">${label}: ${checkpointLink(url ?? "")}</p>`)
+    .join("");
   return `
     <div class="cfpt-field" data-ref="checkpoint">
       <strong>Ultra Code checkpoint</strong>
       <p class="cfpt-note">Repo: ${esc(state.repo)}</p>
       <p class="cfpt-note">Phase: ${esc(phaseLabel(state.phase))} · Item: ${esc(item)} · Marker: ${esc(marker)}</p>
       <p class="cfpt-note">Queue: ${queueDepth} · Last lifecycle: ${esc(lifecycle)}</p>
-      <p class="cfpt-note">CI / PR: ${url}</p>
+      <p class="cfpt-note">Branch: ${esc(metadata?.branch ?? "Unknown")}</p>
+      <p class="cfpt-note">CI (reported): ${esc(metadata?.ci ?? "Unknown")}</p>
+      ${metadata?.checks ? `<p class="cfpt-note">Checks: ${esc(metadata.checks)}</p>` : ""}
+      ${links}
     </div>
   `;
 }

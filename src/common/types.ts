@@ -26,6 +26,12 @@ export interface Marker {
   item?: string;
   note?: string;
   url?: string;
+  branch?: string;
+  issue?: string;
+  pr?: string;
+  ci?: string;
+  checks?: string;
+  actions?: string;
   /** The exact text the marker was parsed from, for the activity log. */
   raw: string;
 }

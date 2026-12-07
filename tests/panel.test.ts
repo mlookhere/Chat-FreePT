@@ -588,3 +588,50 @@ describe("first-run and plan-aware setup", () => {
     expect(nativeComposer().getAttribute("contenteditable")).toBe("true");
   });
 });
+
+describe("CI checkpoint metadata", () => {
+  it("renders reported CI and preserves subsequent metadata changes", () => {
+    onboardingDone();
+    const panel = makePanel();
+    const state = {
+      ...newRunState("conversation-1", 1),
+      repo: "owner/repo",
+      lastMarker: {
+        status: "CONTINUE" as const,
+        version: 1,
+        raw: "continue",
+        branch: "work/42-test",
+        ci: "Running",
+        checks: "1 pending",
+        pr: "https://github.com/owner/repo/pull/43",
+      },
+    };
+    panel.render(state);
+    const checkpoint = () => overlayShadow().querySelector('[data-ref="checkpoint"]');
+    expect(checkpoint()?.textContent).toContain("CI (reported): Running");
+    expect(checkpoint()?.querySelector("a")?.href).toBe(state.lastMarker.pr);
+    panel.render({
+      ...state,
+      lastMarker: { ...state.lastMarker, ci: "Passed", checks: "1 passed" },
+    });
+    expect(checkpoint()?.textContent).toContain("CI (reported): Passed");
+    expect(checkpoint()?.textContent).toContain("1 passed");
+  });
+
+  it("does not turn an untrusted checkpoint URL into a clickable link", () => {
+    onboardingDone();
+    makePanel().render({
+      ...newRunState("conversation-1", 1),
+      repo: "owner/repo",
+      lastMarker: {
+        status: "CONTINUE",
+        version: 1,
+        raw: "continue",
+        url: "https://github.com.evil.example/path",
+      },
+    });
+    const checkpoint = overlayShadow().querySelector('[data-ref="checkpoint"]');
+    expect(checkpoint?.querySelector("a")).toBeNull();
+    expect(checkpoint?.textContent).toContain("github.com.evil.example");
+  });
+});
