@@ -155,9 +155,44 @@ function matches(candidate: Candidate, root: ParentNode): Element[] {
   } catch {
     return [];
   }
-  if (!candidate.textRe) return found;
+  const visible = found.filter(paneVisible);
+  if (!candidate.textRe) return visible;
   const re = candidate.textRe;
-  return found.filter((el) => re.test((el.textContent ?? "").trim()));
+  return visible.filter((el) => re.test((el.textContent ?? "").trim()));
+}
+
+const ACTIVE_PAGE_ATTRIBUTE = "data-app-shell-active-page";
+
+function paneVisible(element: Element): boolean {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if (!(current instanceof HTMLElement)) continue;
+    if (current.hidden || current.getAttribute("aria-hidden") === "true") return false;
+    const style = getComputedStyle(current);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+  }
+  return true;
+}
+
+/** Use the native app-shell selection before attempting legacy layout fallbacks. */
+export function activeConversationRoot(): ParentNode | null {
+  const pages = Array.from(document.querySelectorAll(`[${ACTIVE_PAGE_ATTRIBUTE}]`));
+  if (pages.length > 0) {
+    const active = pages.filter((page) => page.getAttribute(ACTIVE_PAGE_ATTRIBUTE) === "true");
+    const page = active.length === 1 ? active[0] : undefined;
+    return page && paneVisible(page) ? page : null;
+  }
+  const paneSelector = "form[data-chatgpt-composer], #prompt-textarea, [data-message-author-role]";
+  const panes = Array.from(document.querySelectorAll("main")).filter((pane) =>
+    pane.querySelector(paneSelector),
+  );
+  if (panes.length === 0) return document;
+  if (panes.length === 1) return panes[0] && paneVisible(panes[0]) ? document : null;
+  const visible = panes.filter(paneVisible);
+  return visible.length === 1 ? (visible[0] ?? null) : null;
+}
+
+function scopeRoot(root: ParentNode): ParentNode | null {
+  return root === document ? activeConversationRoot() : root;
 }
 
 export interface Resolution {
@@ -166,11 +201,13 @@ export interface Resolution {
 }
 
 export function resolve(id: TargetId, root: ParentNode = document): Resolution | null {
+  const scope = scopeRoot(root);
+  if (!scope) return null;
   const target = REGISTRY[id];
   for (let i = 0; i < target.candidates.length; i++) {
     const candidate = target.candidates[i];
     if (!candidate) continue;
-    const found = matches(candidate, root);
+    const found = matches(candidate, scope);
     const element = found[0];
     if (element) return { element, candidateIndex: i };
   }
@@ -183,8 +220,10 @@ export function query(id: TargetId, root: ParentNode = document): Element | null
 
 /** All matches from the first viable candidate, preserving registry fallback order. */
 export function queryAll(id: TargetId, root: ParentNode = document): Element[] {
+  const scope = scopeRoot(root);
+  if (!scope) return [];
   for (const candidate of REGISTRY[id].candidates) {
-    const found = matches(candidate, root);
+    const found = matches(candidate, scope);
     if (found.length > 0) return found;
   }
   return [];
@@ -192,9 +231,11 @@ export function queryAll(id: TargetId, root: ParentNode = document): Element[] {
 
 /** Last match wins — used for "the newest assistant message". */
 export function queryLast(id: TargetId, root: ParentNode = document): Element | null {
+  const scope = scopeRoot(root);
+  if (!scope) return null;
   const target = REGISTRY[id];
   for (const candidate of target.candidates) {
-    const found = matches(candidate, root);
+    const found = matches(candidate, scope);
     const last = found[found.length - 1];
     if (last) return last;
   }
@@ -282,6 +323,10 @@ function isVisible(element: HTMLElement): boolean {
 }
 
 function composerPlusButton(): HTMLElement | null {
+  const scope = activeConversationRoot();
+  if (!scope) return null;
+  const form = query("composerForm", scope);
+  const root = form ?? scope;
   const selectors = [
     'button[data-testid="composer-plus-btn"]',
     'button[aria-label*="Add photos" i]',
@@ -290,15 +335,10 @@ function composerPlusButton(): HTMLElement | null {
     'button[aria-label*="Upload" i]',
   ];
   for (const css of selectors) {
-    const found = document.querySelector<HTMLElement>(css);
+    const found = Array.from(root.querySelectorAll<HTMLElement>(css)).find(paneVisible);
     if (found) return found;
   }
-  const form =
-    query("composerSurface")?.closest("form") ??
-    document.querySelector("form[data-chatgpt-composer]") ??
-    document.querySelector('form[data-type="unified-composer"]');
-  if (!form) return null;
-  return textElement(/^\+$/i, form, "button") as HTMLElement | null;
+  return form ? (textElement(/^\+$/i, form, "button") as HTMLElement | null) : null;
 }
 
 function textElement(
