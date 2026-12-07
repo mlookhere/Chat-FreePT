@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { composerMatchesPrompt, insertPrompt } from "../src/content/composer";
+import { clickSend, composerMatchesPrompt, insertPrompt } from "../src/content/composer";
 
 function mountComposer(content: string): HTMLElement {
   document.body.innerHTML = '<main><div id="prompt-textarea" contenteditable="true"></div></main>';
@@ -70,5 +70,27 @@ describe("staged composer recovery", () => {
       error: "insert cancelled",
     });
     expect(el.textContent).toBe("continue");
+  });
+});
+
+describe("native form submission", () => {
+  it("submits through the current native form with its actual submitter", async () => {
+    document.body.innerHTML =
+      '<main><form data-chatgpt-composer><div id="prompt-textarea" role="textbox" contenteditable="true">continue</div><button aria-label="Send" type="submit">Send</button></form></main>';
+    const form = document.querySelector("form")!;
+    const button = form.querySelector("button")!;
+    const editor = document.getElementById("prompt-textarea")!;
+    const click = vi.fn();
+    const submit = vi.fn((event: Event) => {
+      event.preventDefault();
+      expect((event as SubmitEvent).submitter).toBe(button);
+      editor.textContent = "";
+    });
+    button.addEventListener("click", click);
+    form.addEventListener("submit", submit);
+
+    expect(await clickSend(() => false)).toEqual({ ok: true });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(click).not.toHaveBeenCalled();
   });
 });
