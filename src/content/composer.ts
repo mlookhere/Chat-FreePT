@@ -49,7 +49,10 @@ function readComposer(el: HTMLElement): string {
 }
 
 function canonicalPrompt(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").trim();
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u00a0/g, " ")
+    .trim();
 }
 
 export function composerMatchesPrompt(text: string): boolean {
