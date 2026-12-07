@@ -342,7 +342,7 @@ export class Panel {
   }
 
   private scheduleMount(): void {
-    if (this.mountQueued) return;
+    if (this.disposed || this.mountQueued) return;
     this.mountQueued = true;
     queueMicrotask(() => {
       this.mountQueued = false;
@@ -351,6 +351,7 @@ export class Panel {
   }
 
   private mount(): void {
+    if (this.disposed) return;
     const plus = queryGuideTarget("composerPlusButton");
     if (plus?.parentElement) {
       if (plus.nextElementSibling !== this.host) plus.insertAdjacentElement("afterend", this.host);
@@ -358,6 +359,7 @@ export class Panel {
     } else {
       const anchor = this.nativeComposer.surface() ?? query("composerHeader");
       if (anchor && this.host.parentElement !== anchor) anchor.appendChild(this.host);
+      if (!anchor) this.host.remove();
       this.host.dataset["fallback"] = "true";
     }
 

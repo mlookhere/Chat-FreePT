@@ -158,9 +158,8 @@ describe("native composer launcher placement", () => {
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
 
-    expect(overlayHost().parentElement).toBe(nativeSurface().parentElement);
-    expect(overlayHost().previousElementSibling).toBe(nativeSurface());
-    expect(nativeSurface().contains(overlayHost())).toBe(false);
+    expect(overlayHost().parentElement).toBe(nativeSurface());
+    expect(nativeSurface().contains(overlayHost())).toBe(true);
     expect(nativeForm().contains(overlayHost())).toBe(true);
     expect(host().dataset["cfptLauncher"]).toBe("airplane");
   });
@@ -180,7 +179,21 @@ describe("native composer launcher placement", () => {
 
     const plus = replacement.querySelector('[data-testid="composer-plus-btn"]');
     expect(plus?.nextElementSibling).toBe(host());
+    expect(overlayHost().parentElement).toBe(replacement);
     expect(document.querySelectorAll("#cfpt-root")).toHaveLength(1);
+    expect(document.querySelectorAll("#cfpt-overlay-root")).toHaveLength(1);
+  });
+
+  it("does not remount disposed controls after native DOM changes", async () => {
+    onboardingDone();
+    const panel = makePanel();
+    nativeSurface().appendChild(document.createElement("div"));
+    await Promise.resolve();
+    panel.dispose();
+    await settle();
+
+    expect(document.getElementById("cfpt-root")).toBeNull();
+    expect(document.getElementById("cfpt-overlay-root")).toBeNull();
   });
 
   it("uses inline composer styles rather than a viewport overlay", () => {

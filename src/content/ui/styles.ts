@@ -100,13 +100,11 @@ export const PANEL_CSS = `
   bottom: 8px;
 }
 :host([data-cfpt-host="overlay"]) {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
+  display: none;
+  grid-column: 1 / -1;
+  flex: 1 0 100%;
+  min-width: 0;
   pointer-events: none;
-  z-index: 20;
 }
 :host([data-cfpt-host="overlay"][data-expanded="true"]) {
   position: relative;
@@ -209,12 +207,8 @@ button, textarea, input, select { font: inherit; }
   flex-direction: column;
   max-height: min(64vh, 640px);
   color: var(--cfpt-text);
-  background: var(--cfpt-surface);
-  border: 1px solid var(--cfpt-border-strong);
-  border-radius: var(--cfpt-radius);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--cfpt-accent) 18%, transparent),
-    0 1px 2px rgba(0, 0, 0, 0.08);
+  background: transparent;
+  border-top: 1px solid var(--cfpt-border);
   overflow: hidden;
 }
 .cfpt-panel-head {

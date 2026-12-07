@@ -30,7 +30,7 @@ function effectiveBackground(element: HTMLElement): string {
   return "";
 }
 
-/** Mounts the companion beside the native composer without changing native editability. */
+/** Extends the native composer without changing native editability. */
 export class NativeComposerHost {
   constructor(private readonly overlayHost: HTMLElement) {}
 
@@ -45,18 +45,12 @@ export class NativeComposerHost {
   }
 
   mountOverlay(): void {
-    const surface = this.surface();
-    const slot = surface?.parentElement;
-    if (surface && slot) {
-      if (
-        this.overlayHost.parentElement !== slot ||
-        this.overlayHost.previousElementSibling !== surface
-      ) {
-        surface.insertAdjacentElement("afterend", this.overlayHost);
-      }
+    const surface = this.surface() ?? this.form();
+    if (!surface) {
+      this.overlayHost.remove();
       return;
     }
-    if (!this.overlayHost.isConnected) this.form()?.appendChild(this.overlayHost);
+    if (this.overlayHost.parentElement !== surface) surface.appendChild(this.overlayHost);
   }
 
   syncTheme(): void {
