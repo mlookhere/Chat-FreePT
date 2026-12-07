@@ -256,7 +256,12 @@ function automationControlsHtml(state: RunState): string {
 function checkpointLink(value: string): string {
   try {
     const url = new URL(value);
-    if (url.protocol === "https:" && url.hostname === "github.com" && !url.username && !url.password) {
+    if (
+      url.protocol === "https:" &&
+      url.hostname === "github.com" &&
+      !url.username &&
+      !url.password
+    ) {
       return `<a class="cfpt-link" href="${esc(url.href)}" target="_blank" rel="noreferrer noopener">${esc(value)}</a>`;
     }
   } catch {
