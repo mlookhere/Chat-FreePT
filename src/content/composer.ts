@@ -196,8 +196,11 @@ async function attemptInsertion(
 }
 
 function sendButtonReady(): HTMLButtonElement | null {
-  const btn = query("sendButton") as HTMLButtonElement | null;
-  if (!btn) return null;
+  const editor = query("composer");
+  const form = editor?.closest("form");
+  const btn = query("sendButton", form ?? document);
+  if (!(btn instanceof HTMLButtonElement)) return null;
+  if (form && btn.form !== form) return null;
   if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return null;
   return btn;
 }
@@ -255,6 +258,7 @@ export interface SendResult {
  * or upload menu can silently swallow the click, so one Escape-and-retry is built in.
  */
 export async function clickSend(
+  prompt: string,
   isStreaming: () => boolean,
   isCancelled: () => boolean = NEVER_CANCEL,
 ): Promise<SendResult> {
@@ -264,15 +268,25 @@ export async function clickSend(
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (!btn) return { ok: false, error: "send button never became ready" };
     if (sendButtonReady() !== btn) return { ok: false, error: "send button changed" };
+    const editor = query("composer");
+    if (!editor || !composerMatchesPrompt(prompt)) {
+      return { ok: false, error: "staged prompt changed; draft preserved" };
+    }
+    if (isStreaming()) return { ok: false, error: "generation already in progress" };
+
     submitNativeButton(btn);
     const confirmed = await waitFor(
-      () => (composerIsEmpty() || isStreaming() ? true : null),
+      () =>
+        isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null,
       5000,
       150,
       isCancelled,
     );
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (confirmed) return { ok: true };
+    if (query("composer") !== editor || !composerMatchesPrompt(prompt)) {
+      return { ok: false, error: "send not confirmed; composer changed" };
+    }
     log.warn("send click did not take; escaping popovers and retrying once");
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     (query("composer") as HTMLElement | null)?.focus();

@@ -89,8 +89,74 @@ describe("native form submission", () => {
     button.addEventListener("click", click);
     form.addEventListener("submit", submit);
 
-    expect(await clickSend(() => false)).toEqual({ ok: true });
+    expect(await clickSend("continue", () => false)).toEqual({ ok: true });
     expect(submit).toHaveBeenCalledTimes(1);
     expect(click).not.toHaveBeenCalled();
+  });
+});
+
+describe("send safety", () => {
+  function mountSend(): { editor: HTMLElement; button: HTMLButtonElement } {
+    document.body.innerHTML =
+      '<main><form data-chatgpt-composer><div id="prompt-textarea" role="textbox" contenteditable="true">continue</div><button aria-label="Send" type="button">Send</button></form></main>';
+    return {
+      editor: document.getElementById("prompt-textarea")!,
+      button: document.querySelector("button")!,
+    };
+  }
+
+  it("does not submit an unrelated draft", async () => {
+    const { editor, button } = mountSend();
+    editor.textContent = "my draft";
+    const click = vi.fn();
+    button.addEventListener("click", click);
+
+    expect(await clickSend("continue", () => false)).toEqual({
+      ok: false,
+      error: "staged prompt changed; draft preserved",
+    });
+    expect(click).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe("my draft");
+  });
+
+  it("uses a native non-submit Send button when present", async () => {
+    const { editor, button } = mountSend();
+    button.addEventListener("click", () => {
+      editor.textContent = "";
+    });
+    expect(await clickSend("continue", () => false)).toEqual({ ok: true });
+  });
+
+  it("does not mistake a removed editor for a successful send", async () => {
+    vi.useFakeTimers();
+    const { editor, button } = mountSend();
+    const click = vi.fn(() => editor.remove());
+    button.addEventListener("click", click);
+
+    const result = clickSend("continue", () => false);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(await result).toEqual({
+      ok: false,
+      error: "send not confirmed; composer changed",
+    });
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry after the draft changes", async () => {
+    vi.useFakeTimers();
+    const { editor, button } = mountSend();
+    const click = vi.fn(() => {
+      editor.textContent = "new draft";
+    });
+    button.addEventListener("click", click);
+
+    const result = clickSend("continue", () => false);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(await result).toEqual({
+      ok: false,
+      error: "send not confirmed; composer changed",
+    });
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(editor.textContent).toBe("new draft");
   });
 });

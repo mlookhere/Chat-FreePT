@@ -632,7 +632,7 @@ export class RunController {
 
     this.dispatch({ type: "INSERT_OK" });
     this.armExpectedReply();
-    await this.sendInsertedPrompt();
+    await this.sendInsertedPrompt(prompt);
   }
 
   private async composerAvailable(): Promise<boolean> {
@@ -677,13 +677,11 @@ export class RunController {
     this.watcher.expectReply();
   }
 
-  private async sendInsertedPrompt(): Promise<void> {
+  private async sendInsertedPrompt(prompt: string): Promise<void> {
     if (this.detectMaxLength()) return;
-    const sent = await clickSend(
-      () => this.watcher.isStreaming(),
-      () => this.disposed,
-    );
-    if (this.disposed) return;
+    const cancelled = (): boolean => this.disposed || !this.isReplyInProgress();
+    const sent = await clickSend(prompt, () => this.watcher.isStreaming(), cancelled);
+    if (cancelled()) return;
     if (this.detectMaxLength()) return;
     if (!sent.ok) {
       this.watcher.cancelExpectedReply();
