@@ -276,8 +276,7 @@ export async function clickSend(
 
     submitNativeButton(btn);
     const confirmed = await waitFor(
-      () =>
-        isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null,
+      () => (isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null),
       5000,
       150,
       isCancelled,
