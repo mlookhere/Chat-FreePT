@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   insertPrompt: vi.fn(),
   clickSend: vi.fn(),
   composerIsEmpty: vi.fn(),
+  composerMatchesPrompt: vi.fn(),
   healthCheck: vi.fn(),
   queryGuideTarget: vi.fn(),
   scanPageSignals: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock("../src/content/composer", () => ({
   insertPrompt: mocks.insertPrompt,
   clickSend: mocks.clickSend,
   composerIsEmpty: mocks.composerIsEmpty,
+  composerMatchesPrompt: mocks.composerMatchesPrompt,
 }));
 
 vi.mock("../src/content/selectors", () => ({
@@ -180,6 +182,7 @@ beforeEach(() => {
   mocks.insertPrompt.mockReset().mockResolvedValue({ ok: true, strategy: "test" });
   mocks.clickSend.mockReset().mockResolvedValue({ ok: true });
   mocks.composerIsEmpty.mockReset().mockReturnValue(true);
+  mocks.composerMatchesPrompt.mockReset().mockReturnValue(false);
   mocks.healthCheck.mockReset().mockReturnValue({ missing: [], degraded: [] });
   mocks.queryGuideTarget.mockReset().mockReturnValue(null);
   mocks.scanPageSignals.mockReset().mockReturnValue(null);
@@ -354,6 +357,40 @@ describe("RunController sends and continuation controls", () => {
 });
 
 describe("RunController queued draft safety", () => {
+  it("allows a matching staged continuation to reach the safe insertion path", async () => {
+    vi.useFakeTimers();
+    mocks.composerIsEmpty.mockReturnValue(false);
+    mocks.composerMatchesPrompt.mockReturnValue(true);
+    const controller = makeController(streamingState());
+
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: CONTINUE\nV: 1");
+    await vi.advanceTimersByTimeAsync(100);
+    await flushAsync();
+
+    expect(mocks.composerMatchesPrompt).toHaveBeenCalledTimes(1);
+    expect(mocks.insertPrompt).toHaveBeenCalledTimes(1);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+
+  it("cancels a draft wait when the run is paused", async () => {
+    vi.useFakeTimers();
+    mocks.composerIsEmpty.mockReturnValue(false);
+    const controller = makeController(streamingState());
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: CONTINUE\nV: 1");
+    await vi.advanceTimersByTimeAsync(100);
+
+    controller.dispatch({ type: "USER_PAUSE" });
+    mocks.composerIsEmpty.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    expect(controller.state.status).toBe("paused");
+    controller.dispose();
+  });
+
   it("does not overwrite a draft that appeared after a message was queued", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(18_000);
@@ -464,7 +501,9 @@ describe("RunController recovery and disposal", () => {
     expect(controller.state.errorCode).toBe("rate-limited");
     controller.dispose();
   });
+});
 
+describe("RunController cancellation and draft protection", () => {
   it("cancels a pending cooldown when disposed", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(20_000);
