@@ -2,6 +2,7 @@ import type { MachineEvent } from "../../common/state-machine";
 import { normalizeRepositoryInput } from "../../common/repository";
 import type { RunState } from "../../common/types";
 import type { DiagnosticsStatus } from "../diagnostics";
+import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
 import { NativeComposerHost } from "./native-composer";
 import { PANEL_CSS } from "./styles";
@@ -23,6 +24,7 @@ export interface PanelHooks {
   onDiagnosticsStart?: () => void;
   onDiagnosticsStop?: () => void;
   onDiagnosticsExport?: () => void;
+  onContextInvalidated?: () => void;
 }
 
 interface OnboardingState {
@@ -77,7 +79,12 @@ export class Panel {
 
     this.bindEvents();
     this.mountObserver = new MutationObserver(() => this.scheduleMount());
-    this.mountObserver.observe(document.documentElement, { childList: true, subtree: true });
+    this.mountObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-app-shell-active-page", "hidden", "aria-hidden"],
+    });
     this.themeObserver = new MutationObserver(() => this.nativeComposer.syncTheme());
     const themeOptions: MutationObserverInit = {
       attributes: true,
@@ -99,6 +106,7 @@ export class Panel {
   }
 
   toggle(force?: boolean): void {
+    if (this.disposed) return;
     const show = force ?? this.takeoverBackdropEl.classList.contains("cfpt-hidden");
     this.takeoverBackdropEl.classList.toggle("cfpt-hidden", !show);
     this.panelEl.classList.toggle("cfpt-hidden", !show);
@@ -114,6 +122,7 @@ export class Panel {
   }
 
   render(state: RunState, passive = false): void {
+    if (this.disposed) return;
     const visualState = passive ? "attention" : launcherState(state);
     this.host.dataset["state"] = visualState;
     this.host.dataset["status"] = state.status;
@@ -139,6 +148,7 @@ export class Panel {
   }
 
   async acknowledgeSetup(): Promise<void> {
+    if (this.disposed) return;
     this.setupBackdropEl.classList.add("cfpt-hidden");
     if (this.host.dataset["expanded"] === "true") this.panelEl.classList.remove("cfpt-hidden");
     this.onboarding.setupShown = true;
@@ -303,7 +313,8 @@ export class Panel {
     try {
       const found = await chrome.storage.local.get(ONBOARDING_KEY);
       this.onboarding = normalizeOnboarding(found[ONBOARDING_KEY]);
-    } catch {
+    } catch (error) {
+      if (this.handleInvalidatedContext(error)) return;
       this.onboarding = { ...DEFAULT_ONBOARDING };
     }
     if (this.disposed) return;
@@ -314,9 +325,16 @@ export class Panel {
   private async persistOnboarding(): Promise<void> {
     try {
       await chrome.storage.local.set({ [ONBOARDING_KEY]: this.onboarding });
-    } catch {
-      // Onboarding persistence must never prevent the extension controls from operating.
+    } catch (error) {
+      this.handleInvalidatedContext(error);
     }
+  }
+
+  private handleInvalidatedContext(error: unknown): boolean {
+    if (!isExtensionContextInvalidated(error)) return false;
+    this.dispose();
+    queueMicrotask(() => this.hooks.onContextInvalidated?.());
+    return true;
   }
 
   private showLauncherTip(): void {
@@ -357,7 +375,8 @@ export class Panel {
       if (plus.nextElementSibling !== this.host) plus.insertAdjacentElement("afterend", this.host);
       this.host.dataset["fallback"] = "false";
     } else {
-      const anchor = this.nativeComposer.surface() ?? query("composerHeader");
+      const anchor =
+        this.nativeComposer.surface() ?? this.nativeComposer.form() ?? query("composerHeader");
       if (anchor && this.host.parentElement !== anchor) anchor.appendChild(this.host);
       if (!anchor) this.host.remove();
       this.host.dataset["fallback"] = "true";

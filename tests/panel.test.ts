@@ -196,6 +196,22 @@ describe("native composer launcher placement", () => {
     expect(document.getElementById("cfpt-overlay-root")).toBeNull();
   });
 
+  it("disposes stale controls if onboarding storage is invalidated", async () => {
+    const onContextInvalidated = vi.fn();
+    vi.spyOn(chrome.storage.local, "get").mockRejectedValue(
+      new Error("Extension context invalidated."),
+    );
+    const panel = makePanel({ onContextInvalidated });
+    await settle();
+
+    expect(onContextInvalidated).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("cfpt-root")).toBeNull();
+    expect(document.getElementById("cfpt-overlay-root")).toBeNull();
+    panel.toggle(true);
+    expect(document.getElementById("cfpt-root")).toBeNull();
+    vi.restoreAllMocks();
+  });
+
   it("uses inline composer styles rather than a viewport overlay", () => {
     expect(PANEL_CSS).toContain(".cfpt-takeover-backdrop");
     expect(PANEL_CSS).toContain('data-cfpt-host="overlay"][data-expanded="true"]');
