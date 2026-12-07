@@ -239,6 +239,25 @@ describe("active conversation isolation", () => {
     expect(healthCheck().missing).toContain("composer");
   });
 
+  it("rejects a hidden legacy conversation even when it is the only pane", () => {
+    document.querySelector("main")!.hidden = true;
+    expect(query("composer")).toBeNull();
+    expect(query("sendButton")).toBeNull();
+    expect(queryLast("assistantMessage")).toBeNull();
+  });
+
+  it("ignores a hidden duplicate composer inside the active pane", () => {
+    const original = query("composer");
+    const form = document.querySelector("form")!;
+    const hidden = form.cloneNode(true) as HTMLFormElement;
+    hidden.hidden = true;
+    form.before(hidden);
+
+    expect(query("composer")).toBe(original);
+    expect(query("sendButton")?.closest("form")).toBe(form);
+    expect(queryGuideTarget("composerPlusButton")?.closest("form")).toBe(form);
+  });
+
   it("recognizes a unique visible pane on older multi-pane layouts", () => {
     mountPanes();
     document

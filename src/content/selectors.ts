@@ -155,9 +155,10 @@ function matches(candidate: Candidate, root: ParentNode): Element[] {
   } catch {
     return [];
   }
-  if (!candidate.textRe) return found;
+  const visible = found.filter(paneVisible);
+  if (!candidate.textRe) return visible;
   const re = candidate.textRe;
-  return found.filter((el) => re.test((el.textContent ?? "").trim()));
+  return visible.filter((el) => re.test((el.textContent ?? "").trim()));
 }
 
 const ACTIVE_PAGE_ATTRIBUTE = "data-app-shell-active-page";
@@ -184,7 +185,8 @@ export function activeConversationRoot(): ParentNode | null {
   const panes = Array.from(document.querySelectorAll("main")).filter((pane) =>
     pane.querySelector(paneSelector),
   );
-  if (panes.length < 2) return document;
+  if (panes.length === 0) return document;
+  if (panes.length === 1) return panes[0] && paneVisible(panes[0]) ? document : null;
   const visible = panes.filter(paneVisible);
   return visible.length === 1 ? (visible[0] ?? null) : null;
 }
