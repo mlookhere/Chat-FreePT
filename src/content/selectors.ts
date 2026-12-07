@@ -180,7 +180,7 @@ export function activeConversationRoot(): ParentNode | null {
     const page = active.length === 1 ? active[0] : undefined;
     return page && paneVisible(page) ? page : null;
   }
-  const paneSelector = 'form[data-chatgpt-composer], #prompt-textarea, [data-message-author-role]';
+  const paneSelector = "form[data-chatgpt-composer], #prompt-textarea, [data-message-author-role]";
   const panes = Array.from(document.querySelectorAll("main")).filter((pane) =>
     pane.querySelector(paneSelector),
   );
