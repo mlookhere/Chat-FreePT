@@ -158,9 +158,8 @@ describe("native composer launcher placement", () => {
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
 
-    expect(overlayHost().parentElement).toBe(nativeSurface().parentElement);
-    expect(overlayHost().previousElementSibling).toBe(nativeSurface());
-    expect(nativeSurface().contains(overlayHost())).toBe(false);
+    expect(overlayHost().parentElement).toBe(nativeSurface());
+    expect(nativeSurface().contains(overlayHost())).toBe(true);
     expect(nativeForm().contains(overlayHost())).toBe(true);
     expect(host().dataset["cfptLauncher"]).toBe("airplane");
   });
@@ -180,7 +179,37 @@ describe("native composer launcher placement", () => {
 
     const plus = replacement.querySelector('[data-testid="composer-plus-btn"]');
     expect(plus?.nextElementSibling).toBe(host());
+    expect(overlayHost().parentElement).toBe(replacement);
     expect(document.querySelectorAll("#cfpt-root")).toHaveLength(1);
+    expect(document.querySelectorAll("#cfpt-overlay-root")).toHaveLength(1);
+  });
+
+  it("does not remount disposed controls after native DOM changes", async () => {
+    onboardingDone();
+    const panel = makePanel();
+    nativeSurface().appendChild(document.createElement("div"));
+    await Promise.resolve();
+    panel.dispose();
+    await settle();
+
+    expect(document.getElementById("cfpt-root")).toBeNull();
+    expect(document.getElementById("cfpt-overlay-root")).toBeNull();
+  });
+
+  it("disposes stale controls if onboarding storage is invalidated", async () => {
+    const onContextInvalidated = vi.fn();
+    vi.spyOn(chrome.storage.local, "get").mockRejectedValue(
+      new Error("Extension context invalidated."),
+    );
+    const panel = makePanel({ onContextInvalidated });
+    await settle();
+
+    expect(onContextInvalidated).toHaveBeenCalledTimes(1);
+    expect(document.getElementById("cfpt-root")).toBeNull();
+    expect(document.getElementById("cfpt-overlay-root")).toBeNull();
+    panel.toggle(true);
+    expect(document.getElementById("cfpt-root")).toBeNull();
+    vi.restoreAllMocks();
   });
 
   it("uses inline composer styles rather than a viewport overlay", () => {
@@ -215,40 +244,29 @@ describe("native composer launcher placement", () => {
   });
 });
 
-describe("composer takeover lifecycle", () => {
-  it("visually replaces the native bar and restores its exact inline state on close", () => {
+describe("native companion lifecycle", () => {
+  it("keeps the same native composer editable and focused when controls expand", () => {
     onboardingDone();
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
-    nativeComposer().focus();
-    expect(document.activeElement).toBe(nativeComposer());
+    const editor = nativeComposer();
+    editor.textContent = "My native draft";
+    editor.focus();
+    const before = nativeSurface().getAttribute("style");
 
     panel.toggle(true);
-    expect(nativeForm().dataset["cfptTakeover"]).toBe("true");
-    expect(nativeSurface().dataset["cfptNativeHidden"]).toBe("true");
-    expect(nativeSurface().style.position).toBe("absolute");
-    expect(nativeSurface().style.opacity).toBe("0");
-    expect(nativeSurface().style.pointerEvents).toBe("none");
-    expect(nativeSurface().style.visibility).toBe("hidden");
-    expect(nativeSurface().inert).toBe(true);
-    expect(nativeSurface().dataset["cfptNativeGuarded"]).toBe("true");
-    expect(nativeComposer().getAttribute("contenteditable")).toBe("false");
-    expect(nativeComposer().getAttribute("tabindex")).toBe("-1");
-    expect(nativeComposer().getAttribute("aria-disabled")).toBe("true");
     expect(overlayHost().dataset["expanded"]).toBe("true");
     expect(host().dataset["expanded"]).toBe("true");
-    expect(document.activeElement).not.toBe(nativeComposer());
+    expect(nativeComposer()).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+    expect(editor.getAttribute("contenteditable")).toBe("true");
+    expect(editor.textContent).toBe("My native draft");
+    expect(nativeSurface().inert).toBeFalsy();
+    expect(nativeSurface().getAttribute("style")).toBe(before);
 
     panel.toggle(false);
-    expect(nativeSurface().style.position).toBe("");
-    expect(nativeSurface().style.opacity).toBe("");
-    expect(nativeSurface().style.pointerEvents).toBe("auto");
-    expect(nativeSurface().style.visibility).toBe("");
-    expect(nativeSurface().inert).toBe(false);
-    expect(nativeComposer().getAttribute("contenteditable")).toBe("true");
-    expect(nativeComposer().getAttribute("tabindex")).toBeNull();
-    expect(nativeComposer().getAttribute("aria-disabled")).toBeNull();
-    expect(nativeSurface().dataset["cfptNativeHidden"]).toBeUndefined();
+    expect(document.activeElement).toBe(editor);
+    expect(nativeSurface().getAttribute("style")).toBe(before);
     expect(nativeForm().dataset["cfptTakeover"]).toBeUndefined();
   });
 
@@ -335,73 +353,48 @@ describe("integrated composer interaction", () => {
     expect(host().dataset["expanded"]).toBe("false");
   });
 
-  it("redirects paste back to the active FreePT field even if ChatGPT steals native focus", async () => {
+  it("leaves native paste events and the native draft under ChatGPT control", () => {
     onboardingDone();
-    const documentPaste = vi.fn();
     const onEvent = vi.fn();
-    document.addEventListener("paste", documentPaste, true);
     const panel = makePanel({ onEvent });
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
+    const editor = nativeComposer();
+    const nativePaste = vi.fn();
+    editor.addEventListener("paste", nativePaste);
+    editor.focus();
 
-    const repo = overlayShadow().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    if (!repo) throw new Error("repository input missing");
-
-    repo.focus();
-    expect(overlayShadow().activeElement).toBe(repo);
-    const syntheticInput = vi.fn();
-    repo.addEventListener("input", syntheticInput);
-
-    nativeComposer().focus();
     const paste = new Event("paste", { bubbles: true, composed: true, cancelable: true });
-    Object.defineProperty(paste, "clipboardData", {
-      value: {
-        getData: (type: string) => (type === "text/plain" ? "https://github.com/owner/repo" : ""),
-      },
-    });
-    nativeComposer().dispatchEvent(paste);
-    await settle();
+    editor.dispatchEvent(paste);
 
-    expect(repo.value).toBe("https://github.com/owner/repo");
-    expect(onEvent).toHaveBeenCalledWith({
-      type: "USER_UPDATE_DRAFT",
-      repoName: "https://github.com/owner/repo",
-      idea: "",
-    });
-    expect(syntheticInput).not.toHaveBeenCalled();
-    expect(overlayShadow().activeElement).toBe(repo);
-    expect(nativeComposer().textContent).toBe("");
-    expect(nativeComposer().getAttribute("contenteditable")).toBe("false");
-    expect(documentPaste).not.toHaveBeenCalled();
-    document.removeEventListener("paste", documentPaste, true);
+    expect(nativePaste).toHaveBeenCalledTimes(1);
+    expect(paste.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(editor);
+    expect(onEvent).not.toHaveBeenCalled();
   });
 
-  it("scopes native composer access to automation and always restores the guard", async () => {
+  it("keeps native controls usable during automation and after a rejected task", async () => {
     onboardingDone();
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
+    const editor = nativeComposer();
 
-    expect(nativeSurface().inert).toBe(true);
     await panel.withNativeComposerAccess(async () => {
-      expect(nativeSurface().inert).toBe(false);
-      expect(nativeSurface().style.visibility).toBe("");
-      expect(nativeComposer().getAttribute("contenteditable")).toBe("true");
-      nativeComposer().focus();
-      expect(document.activeElement).toBe(nativeComposer());
+      expect(nativeSurface().inert).toBeFalsy();
+      expect(editor.getAttribute("contenteditable")).toBe("true");
+      editor.focus();
     });
-
-    expect(nativeSurface().inert).toBe(true);
-    expect(nativeSurface().style.visibility).toBe("hidden");
-    expect(nativeComposer().getAttribute("contenteditable")).toBe("false");
+    expect(document.activeElement).toBe(editor);
 
     await expect(
       panel.withNativeComposerAccess(async () => {
         throw new Error("automation failed");
       }),
     ).rejects.toThrow("automation failed");
-    expect(nativeSurface().inert).toBe(true);
-    expect(nativeComposer().getAttribute("contenteditable")).toBe("false");
+    expect(nativeSurface().inert).toBeFalsy();
+    expect(editor.getAttribute("contenteditable")).toBe("true");
+    expect(document.activeElement).toBe(editor);
   });
 });
 
@@ -578,7 +571,7 @@ describe("first-run and plan-aware setup", () => {
     expect(host().dataset["highlighted"]).toBe("false");
   });
 
-  it("expands the same composer takeover for completion", () => {
+  it("expands companion controls for completion without hiding the editor", () => {
     onboardingDone();
     const panel = makePanel();
     const complete = {
@@ -591,7 +584,7 @@ describe("first-run and plan-aware setup", () => {
     panel.showCompletion(complete);
 
     expect(host().dataset["expanded"]).toBe("true");
-    expect(nativeForm().dataset["cfptTakeover"]).toBe("true");
-    expect(nativeSurface().dataset["cfptNativeHidden"]).toBe("true");
+    expect(nativeForm().dataset["cfptTakeover"]).toBeUndefined();
+    expect(nativeComposer().getAttribute("contenteditable")).toBe("true");
   });
 });

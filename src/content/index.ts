@@ -312,6 +312,7 @@ async function activateComposerPage(): Promise<void> {
     onDiagnosticsStart: () => diagnostics.start(),
     onDiagnosticsStop: () => diagnostics.stop(),
     onDiagnosticsExport: () => diagnostics.exportFile(),
+    onContextInvalidated: () => contextGuard.invalidate(),
   });
   await initConversation(conversationKeyFromLocation());
   if (!contextGuard.invalidated) log.info("Chat FreePT ready");
