@@ -21,7 +21,11 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npm audit fix --no-fund
+      - name: Update compatible Vitest packages and repair transitive dependencies
+        run: |
+          npm install --save-dev 'vitest@^4' '@vitest/coverage-v8@^4' --no-audit --no-fund
+          npm audit fix --no-fund
+          npm audit --audit-level=high
       - run: npm audit --audit-level=high
       - run: npm ci --no-audit --no-fund
       - run: npm run format:check
