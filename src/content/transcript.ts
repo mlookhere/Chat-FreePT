@@ -38,7 +38,10 @@ export function lastMessageRole(): "assistant" | "user" | null {
 /** A visible tool-call indicator inside the newest assistant turn (MCP calls stall output). */
 export function toolCallIndicatorVisible(): boolean {
   const turn = queryLast("assistantMessage") as HTMLElement | null;
-  if (!turn) return false;
+  if (!turn || lastMessageRole() !== "assistant") return false;
+  // Completed turns can retain tool cards and their loading attributes.
+  // Native Stop and network events independently indicate active generation.
+  if (turn.closest('[data-talvt-turn-state="complete"]')) return false;
   if (query("toolIndicator", turn)) return true;
   const probe = turn.parentElement ?? turn;
   const text = (probe.innerText ?? "").slice(0, 400);
