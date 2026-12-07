@@ -48,6 +48,21 @@ describe("staged composer recovery", () => {
     expect(composerMatchesPrompt("first\nsecond")).toBe(false);
   });
 
+  it("recognizes inline hard breaks and ignores the ProseMirror trailing break", async () => {
+    const el = mountComposer("");
+    el.innerHTML = '<p>first<br>second<br class="ProseMirror-trailingBreak"></p>';
+    expect(composerMatchesPrompt("first\nsecond")).toBe(true);
+    expect(composerMatchesPrompt("firstsecond")).toBe(false);
+    expect(await insertPrompt("first\nsecond")).toEqual({ ok: true, strategy: "staged" });
+  });
+
+  it("recognizes browser nonbreaking spaces without ignoring other text differences", () => {
+    const el = mountComposer("");
+    el.innerHTML = "<div>first&nbsp;line</div><div><br></div><div>last</div>";
+    expect(composerMatchesPrompt("first line\n\nlast")).toBe(true);
+    expect(composerMatchesPrompt("first line\nlast")).toBe(false);
+  });
+
   it("does not touch a staged prompt after cancellation", async () => {
     const el = mountComposer("continue");
     expect(await insertPrompt("continue", () => true)).toEqual({
