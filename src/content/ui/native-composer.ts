@@ -1,4 +1,5 @@
 import { query } from "../selectors";
+import { NATIVE_COMPOSER_CSS } from "./styles";
 
 function themeValue(styles: CSSStyleDeclaration[], names: string[]): string {
   for (const name of names) {
@@ -32,7 +33,19 @@ function effectiveBackground(element: HTMLElement): string {
 
 /** Extends the native composer without changing native editability. */
 export class NativeComposerHost {
-  constructor(private readonly overlayHost: HTMLElement) {}
+  private layoutForm: HTMLFormElement | null = null;
+  private readonly layoutStyle = document.createElement("style");
+
+  constructor(private readonly overlayHost: HTMLElement) {
+    this.layoutStyle.textContent = NATIVE_COMPOSER_CSS;
+    document.head.appendChild(this.layoutStyle);
+  }
+
+  dispose(): void {
+    this.layoutForm?.removeAttribute("data-cfpt-wide");
+    this.layoutForm = null;
+    this.layoutStyle.remove();
+  }
 
   surface(): HTMLElement | null {
     const surface = query("composerSurface");
@@ -45,7 +58,13 @@ export class NativeComposerHost {
   }
 
   mountOverlay(): void {
-    const surface = this.surface() ?? this.form();
+    const form = this.form();
+    if (form !== this.layoutForm) {
+      this.layoutForm?.removeAttribute("data-cfpt-wide");
+      this.layoutForm = form;
+    }
+    form?.setAttribute("data-cfpt-wide", "");
+    const surface = this.surface() ?? form;
     if (!surface) {
       this.overlayHost.remove();
       return;

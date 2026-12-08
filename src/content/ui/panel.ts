@@ -56,6 +56,7 @@ export class Panel {
   private readonly mountObserver: MutationObserver;
   private readonly themeObserver: MutationObserver;
   private lastViewKey = "";
+  private lastConversationId = "";
   private stopArmed = false;
   private mountQueued = false;
   private disposed = false;
@@ -130,19 +131,53 @@ export class Panel {
     this.launcher.dataset["state"] = visualState;
 
     const viewKey = panelViewKey(state, passive);
-    if (viewKey !== this.lastViewKey) {
+    if (viewKey !== this.lastViewKey || state.conversationId !== this.lastConversationId) {
       this.lastViewKey = viewKey;
       this.stopArmed = false;
-      this.panelEl.innerHTML = renderPanelShell(renderPanelBody(state, passive));
+      this.renderView(state, passive);
     }
     updatePanelDynamic(this.panelEl, state, this.diagnosticsStatus);
     this.mount();
+  }
+
+  private renderView(state: RunState, passive: boolean): void {
+    const sameConversation = this.lastConversationId === state.conversationId;
+    this.lastConversationId = state.conversationId;
+    const openSections = sameConversation
+      ? Array.from(this.panelEl.querySelectorAll<HTMLDetailsElement>("details[open]"), (el) =>
+          el.dataset["section"],
+        )
+      : [];
+    const queue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
+    const reply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
+    const queueOpen = !this.panelEl
+      .querySelector('[data-ref="queue-editor"]')
+      ?.classList.contains("cfpt-hidden");
+    const active = this.shadow.activeElement;
+    const focusedRef = active instanceof HTMLElement ? active.dataset["ref"] : undefined;
+
+    this.panelEl.innerHTML = renderPanelShell(renderPanelBody(state, passive));
+    if (!sameConversation) return;
+    for (const section of this.panelEl.querySelectorAll<HTMLDetailsElement>("details")) {
+      section.open = openSections.includes(section.dataset["section"]);
+    }
+    const nextQueue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
+    const nextReply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
+    if (queue && nextQueue) nextQueue.value = queue.value;
+    if (reply && nextReply) nextReply.value = reply.value;
+    if (queue && nextQueue && queueOpen) {
+      this.panelEl.querySelector('[data-ref="queue-editor"]')?.classList.remove("cfpt-hidden");
+    }
+    for (const field of this.panelEl.querySelectorAll<HTMLElement>("[data-ref]")) {
+      if (focusedRef && field.dataset["ref"] === focusedRef) field.focus();
+    }
   }
 
   dispose(): void {
     this.disposed = true;
     this.mountObserver.disconnect();
     this.themeObserver.disconnect();
+    this.nativeComposer.dispose();
     this.host.remove();
     this.overlayHost.remove();
   }
@@ -519,9 +554,9 @@ export class Panel {
     const input = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
     const text = input?.value.trim() ?? "";
     if (!text) return;
-    this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text });
     if (input) input.value = "";
     this.hideQueueEditor();
+    this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text });
   }
 
   private stopRun(target: HTMLElement): void {

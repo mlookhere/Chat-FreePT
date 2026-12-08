@@ -1,3 +1,17 @@
+// Only the active composer and its known width-constraining wrapper are widened.
+export const NATIVE_COMPOSER_CSS = `
+#thread-bottom:has(form[data-cfpt-wide]) {
+  --thread-content-max-width: 1400px;
+}
+#thread-bottom [class*="--thread-content-max-width"]:has(form[data-cfpt-wide]),
+form[data-cfpt-wide] {
+  width: 100%;
+  max-width: min(100%, 1400px);
+  min-width: 0;
+  margin-inline: auto;
+}
+`;
+
 export const PANEL_CSS = `
 :host {
   all: initial;
@@ -205,7 +219,7 @@ button, textarea, input, select { font: inherit; }
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  max-height: min(64vh, 640px);
+  max-height: min(42vh, 420px);
   color: var(--cfpt-text);
   background: transparent;
   border-top: 1px solid var(--cfpt-border);
@@ -216,8 +230,8 @@ button, textarea, input, select { font: inherit; }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 46px;
-  padding: 8px 10px 7px 15px;
+  min-height: 30px;
+  padding: 2px 8px;
   background: color-mix(in srgb, var(--cfpt-accent) 7%, var(--cfpt-surface));
   border-bottom: 1px solid var(--cfpt-border);
 }
@@ -227,8 +241,8 @@ button, textarea, input, select { font: inherit; }
   color: var(--cfpt-text);
 }
 .cfpt-panel-close {
-  min-width: 72px;
-  height: 32px;
+  min-width: 52px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -254,10 +268,11 @@ button, textarea, input, select { font: inherit; }
 .cfpt-body {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 14px 16px 16px;
+  padding: 4px 8px 6px;
   overflow-y: auto;
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .cfpt-body h3 { margin: 0 0 8px; color: var(--cfpt-text); font-size: 14px; }
 .cfpt-warn {
@@ -275,8 +290,8 @@ button, textarea, input, select { font: inherit; }
   overflow-wrap: anywhere;
   color: var(--cfpt-text);
 }
-.cfpt-note { color: var(--cfpt-muted); font-size: 12px; margin: 8px 0; }
-.cfpt-field { margin-bottom: 12px; }
+.cfpt-note { color: var(--cfpt-muted); font-size: 12px; margin: 4px 0; }
+.cfpt-field { margin-bottom: 6px; }
 .cfpt-field label {
   display: block;
   margin-bottom: 5px;
@@ -314,15 +329,16 @@ textarea:focus, input:focus, select:focus {
   justify-content: center;
   border: 1px solid var(--cfpt-border-strong);
   border-radius: 10px;
-  padding: 8px 14px;
-  font-size: 13px;
+  padding: 5px 10px;
+  min-height: 28px;
+  font-size: 12px;
   font-weight: 650;
   line-height: 1.2;
   cursor: pointer;
   background: var(--cfpt-field-surface);
   color: var(--cfpt-text);
-  margin-right: 8px;
-  margin-top: 6px;
+  margin-right: 4px;
+  margin-top: 3px;
   text-decoration: none;
 }
 .cfpt-btn:hover {
@@ -358,7 +374,7 @@ textarea:focus, input:focus, select:focus {
   padding: 8px;
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  max-height: 170px;
+  max-height: 120px;
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-word;
@@ -446,11 +462,64 @@ textarea:focus, input:focus, select:focus {
   font-size: 11px;
   font-weight: 700;
 }
+.cfpt-summary, .cfpt-runbar, .cfpt-run-actions, .cfpt-drawers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.cfpt-summary { margin-bottom: 4px; }
+.cfpt-repo {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 600;
+}
+.cfpt-chip {
+  color: var(--cfpt-muted);
+  font-size: 11px;
+  border: 1px solid var(--cfpt-border);
+  border-radius: 999px;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+}
+.cfpt-runbar { justify-content: space-between; }
+.cfpt-runbar .cfpt-status-line { margin: 0; }
+.cfpt-run-actions .cfpt-btn { margin: 0; }
+.cfpt-detail { min-width: 0; max-width: 100%; }
+.cfpt-detail[open] { flex-basis: 100%; }
+.cfpt-detail > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--cfpt-muted);
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+.cfpt-detail > summary:hover { background: var(--cfpt-hover); }
+.cfpt-detail > summary:focus-visible {
+  outline: 2px solid var(--cfpt-focus);
+  outline-offset: 1px;
+}
+.cfpt-detail-body { padding: 4px 6px; overflow-wrap: anywhere; }
+[data-ref="queue-item"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--cfpt-border);
+}
+[data-ref="queue-item"] p { flex: 1 1 180px; min-width: 0; }
+.cfpt-btn:disabled { opacity: 0.5; cursor: default; }
 @media (max-width: 620px) {
   :host([data-cfpt-host="launcher"]) { width: 34px; height: 34px; }
   .cfpt-launcher { width: 34px; height: 34px; }
-  .cfpt-panel { max-height: min(68vh, 620px); }
-  .cfpt-body { padding: 13px 14px 15px; }
+  .cfpt-panel { max-height: min(45vh, 420px); }
+  .cfpt-body { padding: 4px 6px; }
   .cfpt-btn { padding-inline: 11px; }
   .cfpt-setup-card { padding: 17px; }
 }
