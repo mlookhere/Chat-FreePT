@@ -158,17 +158,19 @@ export function renderPanelBody(state: RunState, passive: boolean): string {
     <div class="cfpt-summary">
       <span class="cfpt-repo" title="${esc(state.repo ?? "No repository selected")}">${esc(state.repo ?? "No repository selected")}</span>
       <span class="cfpt-chip">${esc(phaseLabel(state.phase))}</span>
-      <span class="cfpt-chip">CI: ${esc(state.lastMarker?.ci ?? "Unknown")}</span>
+      <span class="cfpt-chip" title="Assistant-reported CI; not independently verified">CI: ${esc(state.lastMarker?.ci ?? "Unknown")}</span>
+      ${passive ? "" : '<span class="cfpt-chip" title="Chat FreePT keeps the project moving automatically">Continuous mode</span>'}
       ${state.lastMarker?.item ? `<span class="cfpt-chip">Item ${esc(state.lastMarker.item)}</span>` : ""}
     </div>
     ${passive ? passiveHtml(state) : statusBodyHtml(state)}
+    ${state.lastMarker?.note ? `<p class="cfpt-latest-note" title="${esc(state.lastMarker.note)}">${esc(state.lastMarker.note)}</p>` : ""}
     <div class="cfpt-drawers">${details}</div>
   `;
 }
 
 function detailHtml(id: string, label: string, body: string): string {
   return `<details class="cfpt-detail" data-section="${id}">
-    <summary>${label}</summary>
+    <summary>${esc(label)}</summary>
     <div class="cfpt-detail-body">${body}</div>
   </details>`;
 }
@@ -206,6 +208,10 @@ export function updatePanelDynamic(
 }
 
 export function updateDiagnosticsDom(panel: HTMLElement, status: DiagnosticsStatus): void {
+  const summary = panel.querySelector<HTMLElement>('[data-section="diagnostics"] > summary');
+  if (summary) {
+    summary.textContent = status.recording ? `Diagnostics · ${status.records}` : "Diagnostics";
+  }
   const line = panel.querySelector<HTMLElement>('[data-ref="diagnostics-status"]');
   if (line) line.textContent = diagnosticsStatusText(status);
 
@@ -253,7 +259,11 @@ function statusBodyHtml(state: RunState): string {
 function automationControlsHtml(state: RunState): string {
   const queue = queuedMessages(state);
   if (!canQueueNext(state) && queue.length === 0) return "";
-  return detailHtml("queue", `Queue · ${queue.length}`, queueControlsHtml(queue, canQueueNext(state)));
+  return detailHtml(
+    "queue",
+    `Message queue · ${queue.length}`,
+    queueControlsHtml(queue, canQueueNext(state)),
+  );
 }
 
 function checkpointLink(value: string): string {

@@ -3,12 +3,20 @@ export const NATIVE_COMPOSER_CSS = `
 #thread-bottom:has(form[data-cfpt-wide]) {
   --thread-content-max-width: 1400px;
 }
+#thread-bottom [class*="max-w-"]:has(form[data-cfpt-wide]),
 #thread-bottom [class*="--thread-content-max-width"]:has(form[data-cfpt-wide]),
 form[data-cfpt-wide] {
   width: 100%;
   max-width: min(100%, 1400px);
   min-width: 0;
   margin-inline: auto;
+}
+form[data-cfpt-wide] [data-composer-input] {
+  min-height: 0;
+  min-width: 0;
+}
+form[data-cfpt-wide] #prompt-textarea {
+  min-height: 24px;
 }
 `;
 
@@ -470,6 +478,14 @@ textarea:focus, input:focus, select:focus {
   min-width: 0;
 }
 .cfpt-summary { margin-bottom: 4px; }
+.cfpt-latest-note {
+  font-size: 11px;
+  color: var(--cfpt-muted);
+  margin: 4px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .cfpt-repo {
   flex: 1 1 140px;
   min-width: 0;

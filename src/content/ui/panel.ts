@@ -150,9 +150,8 @@ export class Panel {
       : [];
     const queue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
     const reply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
-    const queueOpen = !this.panelEl
-      .querySelector('[data-ref="queue-editor"]')
-      ?.classList.contains("cfpt-hidden");
+    const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
+    const queueOpen = queueEditor !== null && !queueEditor.classList.contains("cfpt-hidden");
     const active = this.shadow.activeElement;
     const focusedRef = active instanceof HTMLElement ? active.dataset["ref"] : undefined;
 
@@ -168,8 +167,14 @@ export class Panel {
     if (queue && nextQueue && queueOpen) {
       this.panelEl.querySelector('[data-ref="queue-editor"]')?.classList.remove("cfpt-hidden");
     }
-    for (const field of this.panelEl.querySelectorAll<HTMLElement>("[data-ref]")) {
-      if (focusedRef && field.dataset["ref"] === focusedRef) field.focus();
+    const focusedField = Array.from(
+      this.panelEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea"),
+    ).find((field) => focusedRef && field.dataset["ref"] === focusedRef);
+    if (focusedField) {
+      focusedField.focus({ preventScroll: true });
+      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+        focusedField.setSelectionRange(active.selectionStart, active.selectionEnd);
+      }
     }
   }
 
@@ -533,14 +538,18 @@ export class Panel {
   }
 
   private sendReply(): void {
-    const text = this.refValue("reply");
+    const reply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
+    const text = reply?.value ?? "";
     if (!text.trim()) return;
+    if (reply) reply.value = "";
     this.hooks.onEvent({ type: "USER_REPLY", text });
   }
 
   private showQueueEditor(): void {
     const editor = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-editor"]');
     editor?.classList.remove("cfpt-hidden");
+    const section = editor?.closest("details");
+    if (section instanceof HTMLDetailsElement) section.open = true;
     this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')?.focus();
   }
 

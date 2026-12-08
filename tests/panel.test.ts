@@ -651,6 +651,8 @@ describe("compact composer workspace", () => {
     expect(overlayShadow().querySelectorAll("details[open]")).toHaveLength(0);
     expect(overlayShadow().querySelector('[data-section="queue"]')).not.toBeNull();
     expect(overlayShadow().querySelector('[data-section="diagnostics"]')).not.toBeNull();
+    expect(overlayShadow().textContent).toContain("Continuous mode");
+    expect(overlayShadow().textContent).toContain("Message queue · 0");
     expect(overlayShadow().querySelector('.cfpt-runbar [data-action="pause"]')).not.toBeNull();
     expect(overlayShadow().querySelector('.cfpt-runbar [data-action="stop"]')).not.toBeNull();
     expect(nativeForm().hasAttribute("data-cfpt-wide")).toBe(true);
@@ -669,19 +671,22 @@ describe("compact composer workspace", () => {
     };
     panel.render(state);
     panel.toggle(true);
-    const drawer = () =>
+    const drawer = (): HTMLDetailsElement =>
       overlayShadow().querySelector<HTMLDetailsElement>('[data-section="queue"]')!;
     drawer().open = true;
     overlayShadow().querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
-    overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')!.value =
-      "Keep this instruction";
+    const input = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')!;
+    input.value = "Keep this instruction";
+    input.focus();
+    input.setSelectionRange(4, 9);
 
     panel.render({ ...state, status: "cooldown" });
 
     expect(drawer().open).toBe(true);
-    expect(overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')?.value).toBe(
-      "Keep this instruction",
-    );
+    const restored = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
+    expect(restored?.value).toBe("Keep this instruction");
+    expect(restored?.selectionStart).toBe(4);
+    expect(restored?.selectionEnd).toBe(9);
     expect(
       overlayShadow().querySelector('[data-ref="queue-editor"]')?.classList.contains("cfpt-hidden"),
     ).toBe(false);
