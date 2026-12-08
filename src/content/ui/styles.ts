@@ -237,7 +237,8 @@ button, textarea, input, select { font: inherit; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   min-height: 30px;
   padding: 2px 8px;
   background: color-mix(in srgb, var(--cfpt-accent) 7%, var(--cfpt-surface));
@@ -477,7 +478,7 @@ textarea:focus, input:focus, select:focus {
   gap: 4px 8px;
   min-width: 0;
 }
-.cfpt-summary { margin-bottom: 4px; }
+.cfpt-summary { flex: 1 1 280px; }
 .cfpt-latest-note {
   font-size: 11px;
   color: var(--cfpt-muted);
@@ -503,7 +504,7 @@ textarea:focus, input:focus, select:focus {
   padding: 2px 6px;
   overflow-wrap: anywhere;
 }
-.cfpt-runbar { justify-content: space-between; }
+.cfpt-runbar { justify-content: space-between; flex: 0 1 auto; }
 .cfpt-runbar .cfpt-status-line { margin: 0; }
 .cfpt-run-actions .cfpt-btn { margin: 0; }
 .cfpt-detail { min-width: 0; max-width: 100%; }

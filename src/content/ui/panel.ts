@@ -11,7 +11,6 @@ import {
   launcherState,
   panelViewKey,
   renderPanelBody,
-  renderPanelShell,
   repositorySetupHtml,
   updateDiagnosticsDom,
   updatePanelDynamic,
@@ -155,7 +154,7 @@ export class Panel {
     const active = this.shadow.activeElement;
     const focusedRef = active instanceof HTMLElement ? active.dataset["ref"] : undefined;
 
-    this.panelEl.innerHTML = renderPanelShell(renderPanelBody(state, passive));
+    this.panelEl.innerHTML = renderPanelBody(state, passive);
     if (!sameConversation) return;
     for (const section of this.panelEl.querySelectorAll<HTMLDetailsElement>("details")) {
       section.open = openSections.includes(section.dataset["section"]);

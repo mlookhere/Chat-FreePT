@@ -99,10 +99,12 @@ export function launcherState(state: RunState): string {
 }
 
 export function panelViewKey(state: RunState, passive: boolean): string {
-  return [
+  return JSON.stringify([
     state.phase,
     state.status,
     state.pauseReason ?? "",
+    state.errorCode ?? "",
+    state.planSummary ?? "",
     state.repo ?? "",
     state.repoName,
     state.idea,
@@ -118,19 +120,9 @@ export function panelViewKey(state: RunState, passive: boolean): string {
     state.lastMarker?.checks ?? "",
     state.lastMarker?.actions ?? "",
     state.lastLifecycleSignal ?? "",
-    queuedMessages(state).join("\u001f"),
-    String(passive),
-  ].join("|");
-}
-
-export function renderPanelShell(body: string): string {
-  return `
-    <div class="cfpt-panel-head">
-      <strong>Chat FreePT</strong>
-      <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
-    </div>
-    <div class="cfpt-body">${body}</div>
-  `;
+    queuedMessages(state),
+    passive,
+  ]);
 }
 
 export function renderPanelBody(state: RunState, passive: boolean): string {
@@ -147,24 +139,34 @@ export function renderPanelBody(state: RunState, passive: boolean): string {
 
   const context = conversationContextHtml(state);
   const checkpoint = checkpointHtml(state);
+  const running =
+    !passive && ["inserting", "sending", "streaming", "cooldown"].includes(state.status);
   const details = [
     passive ? "" : automationControlsHtml(state),
+    running ? detailHtml("activity", "Activity", activityHtml()) : "",
     context ? detailHtml("context", "Last user message", context) : "",
     checkpoint ? detailHtml("checkpoint", "Checkpoint", checkpoint) : "",
     detailHtml("diagnostics", "Diagnostics", diagnosticsHtml()),
   ].join("");
   return `
-    ${warning}
-    <div class="cfpt-summary">
-      <span class="cfpt-repo" title="${esc(state.repo ?? "No repository selected")}">${esc(state.repo ?? "No repository selected")}</span>
-      <span class="cfpt-chip">${esc(phaseLabel(state.phase))}</span>
-      <span class="cfpt-chip" title="Assistant-reported CI; not independently verified">CI: ${esc(state.lastMarker?.ci ?? "Unknown")}</span>
-      ${passive ? "" : '<span class="cfpt-chip" title="Chat FreePT keeps the project moving automatically">Continuous mode</span>'}
-      ${state.lastMarker?.item ? `<span class="cfpt-chip">Item ${esc(state.lastMarker.item)}</span>` : ""}
+    <div class="cfpt-panel-head">
+      <strong>Chat FreePT</strong>
+      <div class="cfpt-summary">
+        <span class="cfpt-repo" title="${esc(state.repo ?? "No repository selected")}">${esc(state.repo ?? "No repository selected")}</span>
+        <span class="cfpt-chip">${esc(phaseLabel(state.phase))}</span>
+        <span class="cfpt-chip" title="Assistant-reported CI; not independently verified">CI: ${esc(state.lastMarker?.ci ?? "Unknown")}</span>
+        ${passive ? "" : '<span class="cfpt-chip" title="Chat FreePT keeps the project moving automatically">Continuous mode</span>'}
+        ${state.lastMarker?.item ? `<span class="cfpt-chip">Item ${esc(state.lastMarker.item)}</span>` : ""}
+      </div>
+      ${running ? runningHtml(state) : ""}
+      <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
     </div>
-    ${passive ? passiveHtml(state) : statusBodyHtml(state)}
-    ${state.lastMarker?.note ? `<p class="cfpt-latest-note" title="${esc(state.lastMarker.note)}">${esc(state.lastMarker.note)}</p>` : ""}
-    <div class="cfpt-drawers">${details}</div>
+    <div class="cfpt-body">
+      ${warning}
+      ${passive ? passiveHtml(state) : running ? "" : statusBodyHtml(state)}
+      ${state.lastMarker?.note ? `<p class="cfpt-latest-note" title="${esc(state.lastMarker.note)}">${esc(state.lastMarker.note)}</p>` : ""}
+      <div class="cfpt-drawers">${details}</div>
+    </div>
   `;
 }
 
@@ -242,7 +244,7 @@ function statusBodyHtml(state: RunState): string {
     case "sending":
     case "streaming":
     case "cooldown":
-      return runningHtml(state);
+      return "";
     case "awaiting_user":
       if (state.phase === "testing") return testingHtml(state);
       return state.phase === "plan_ready" ? planReadyHtml(state) : needsInputHtml(state);
@@ -417,8 +419,11 @@ function runningHtml(state: RunState): string {
         <button class="cfpt-btn cfpt-btn-danger" type="button" data-action="stop">Stop</button>
       </div>
     </div>
-    ${detailHtml("activity", "Activity", '<div class="cfpt-counters" data-ref="counters"></div><div class="cfpt-log" data-ref="log"></div>')}
   `;
+}
+
+function activityHtml(): string {
+  return '<div class="cfpt-counters" data-ref="counters"></div><div class="cfpt-log" data-ref="log"></div>';
 }
 
 function planReadyHtml(state: RunState): string {
