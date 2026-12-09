@@ -109,6 +109,8 @@ const REGISTRY: Record<TargetId, Target> = {
       { css: '[data-message-author-role="assistant"]' },
       { css: '[data-testid^="conversation-turn"][data-turn="assistant"] .agent-turn' },
       { css: '[data-testid^="conversation-turn"][data-turn="assistant"]' },
+      { css: "[data-chatgpt-assistant-response]" },
+      { css: '[data-turn-key]:has([data-conversation-role="assistant"])' },
     ],
   },
   userMessage: {
@@ -118,11 +120,19 @@ const REGISTRY: Record<TargetId, Target> = {
       { css: '[data-message-author-role="user"]' },
       { css: '[data-testid^="conversation-turn"][data-turn="user"] .user-turn' },
       { css: '[data-testid^="conversation-turn"][data-turn="user"]' },
+      { css: "[data-user-message-bubble]" },
+      { css: '[data-turn-key]:has([data-conversation-role="user"])' },
     ],
   },
   conversationRoot: {
     required: true,
-    candidates: [{ css: "#thread" }, { css: "main#main" }, { css: "main" }, { css: "body" }],
+    candidates: [
+      { css: "#thread" },
+      { css: "[data-rail-chat-transcript]" },
+      { css: "main#main" },
+      { css: "main" },
+      { css: "body" },
+    ],
   },
   regenerateButton: {
     required: false,
@@ -181,7 +191,8 @@ export function activeConversationRoot(): ParentNode | null {
     const page = active.length === 1 ? active[0] : undefined;
     return page && paneVisible(page) ? page : null;
   }
-  const paneSelector = "form[data-chatgpt-composer], #prompt-textarea, [data-message-author-role]";
+  const paneSelector =
+    "form[data-chatgpt-composer], #prompt-textarea, [data-message-author-role], [data-rail-chat-transcript]";
   const panes = Array.from(document.querySelectorAll("main")).filter((pane) =>
     pane.querySelector(paneSelector),
   );

@@ -1,3 +1,5 @@
+import { parseMarker } from "../common/marker";
+import type { Marker } from "../common/types";
 import { query, queryLast } from "./selectors";
 
 export interface AssistantMessage {
@@ -5,6 +7,7 @@ export interface AssistantMessage {
   text: string;
   /** Stable across DOM re-renders/reloads when ChatGPT exposes a turn/message id. */
   key: string;
+  marker?: Marker;
 }
 
 /**
@@ -15,7 +18,27 @@ export function lastAssistantMessage(): AssistantMessage | null {
   const el = queryLast("assistantMessage") as HTMLElement | null;
   if (!el) return null;
   const text = el.innerText ?? el.textContent ?? "";
-  return { el, text, key: assistantMessageKey(el, text) };
+  const marker = nativeStatusMarker(el);
+  return { el, text, key: assistantMessageKey(el, text), ...(marker ? { marker } : {}) };
+}
+
+function nativeStatusMarker(el: HTMLElement): Marker | null {
+  const code = Array.from(el.querySelectorAll("[data-code-block-source] code")).at(-1);
+  const text = code?.textContent?.trim() ?? "";
+  if (!/^CHATFREEPT_STATUS\s*:/i.test(text)) return null;
+  return parseMarker(text);
+}
+
+/** Recover only a completed assistant checkpoint from the currently bound transcript. */
+export function completedCheckpoint(conversationId: string): AssistantMessage | null {
+  if (lastMessageRole() !== "assistant") return null;
+  const message = lastAssistantMessage();
+  if (!message?.marker) return null;
+  const transcript = message.el.closest("[data-chatgpt-conversation-selection-target]");
+  if (transcript?.getAttribute("data-chatgpt-conversation-selection-target") !== conversationId) {
+    return null;
+  }
+  return message.el.closest('[data-talvt-turn-state="complete"]') ? message : null;
 }
 
 export function lastUserMessageText(): string | null {
@@ -61,6 +84,9 @@ function assistantMessageKey(el: HTMLElement, text: string): string {
   const messageHost = el.closest<HTMLElement>("[data-message-id]");
   const hostId = messageHost?.getAttribute("data-message-id");
   if (hostId) return `message:${hostId}`;
+
+  const nativeTurn = el.closest("[data-turn-key]")?.getAttribute("data-turn-key");
+  if (nativeTurn) return `turn:${nativeTurn}`;
 
   const turn = el.closest<HTMLElement>('[data-testid^="conversation-turn"]');
   const turnId = turn?.getAttribute("data-testid");

@@ -41,6 +41,7 @@ export type MachineEvent =
   | { type: "COOLDOWN_ELAPSED" }
   | { type: "RECOVERY_CONTINUE" }
   | { type: "HANDOFF_READY" }
+  | { type: "RESTORE_CHECKPOINT"; marker: Marker; assistantKey: string }
   | { type: "PAGE_SIGNAL"; signal: PageSignal };
 
 export type PromptKind =
@@ -115,7 +116,14 @@ type StreamEvent = Extract<
 >;
 type SystemEvent = Extract<
   MachineEvent,
-  { type: "COOLDOWN_ELAPSED" | "RECOVERY_CONTINUE" | "HANDOFF_READY" | "PAGE_SIGNAL" }
+  {
+    type:
+      | "COOLDOWN_ELAPSED"
+      | "RECOVERY_CONTINUE"
+      | "HANDOFF_READY"
+      | "PAGE_SIGNAL"
+      | "RESTORE_CHECKPOINT";
+  }
 >;
 
 const MAX_LOG = 200;
@@ -409,6 +417,12 @@ function resumeRun(ctx: ReduceContext, lastUserText?: string): boolean {
   delete state.pauseReason;
   delete state.errorCode;
 
+  if (state.lastLifecycleSignal === "checkpoint-restored" && isContinuablePhase(state)) {
+    state.lastLifecycleSignal = "checkpoint-resumed";
+    handleContinue(ctx);
+    return true;
+  }
+
   if (state.lastLifecycleSignal === "generation-interrupted" && isContinuablePhase(state)) {
     state.lastLifecycleSignal = "interruption-resumed";
     note(ctx, "info", "Resumed — continuing after interruption");
@@ -671,8 +685,55 @@ function reduceSystemEvent(ctx: ReduceContext, event: SystemEvent): boolean {
       return recoverInterruptedRun(ctx);
     case "HANDOFF_READY":
       return startConversationHandoff(ctx);
+    case "RESTORE_CHECKPOINT":
+      return restoreCheckpoint(ctx, event.marker, event.assistantKey);
     case "PAGE_SIGNAL":
       return handleSystemPageSignal(ctx, event.signal);
+  }
+}
+
+function restoreCheckpoint(ctx: ReduceContext, marker: Marker, key: string): boolean {
+  const state = ctx.state;
+  if (state.status !== "idle" || state.repo || state.idea || state.repoName) return false;
+  const repo = normalizeRepositoryInput(marker.repo ?? "");
+  const phase = marker.phase?.toLowerCase().replaceAll(" ", "_");
+  if (!repo || marker.version !== 1 || !marker.item || !marker.note) return false;
+  if (phase !== "planning" && phase !== "developing" && phase !== "testing") return false;
+
+  state.repo = repo;
+  state.repoName = repo;
+  state.repoMode = "existing";
+  state.phase = phase;
+  state.lastMarker = marker;
+  state.lastProcessedAssistantKey = key;
+  state.lastLifecycleSignal = "checkpoint-restored";
+  state.status = "paused";
+  state.pauseReason = "Existing project detected. Resume to continue from its checkpoint.";
+  restoreTerminalCheckpoint(state, marker);
+  note(ctx, "marker", marker.raw);
+  return true;
+}
+
+function restoreTerminalCheckpoint(state: RunState, marker: Marker): void {
+  switch (marker.status) {
+    case "TESTING":
+      state.phase = "testing";
+      state.status = "awaiting_user";
+      state.pauseReason = marker.note ?? "Ready for testing";
+      break;
+    case "NEEDS_INPUT":
+    case "ERROR":
+      state.status = "awaiting_user";
+      state.pauseReason = marker.note ?? "Waiting for input";
+      break;
+    case "COMPLETE":
+      state.phase = "complete";
+      state.status = "complete";
+      delete state.pauseReason;
+      break;
+    case "PLAN_READY":
+      state.phase = "developing";
+      break;
   }
 }
 

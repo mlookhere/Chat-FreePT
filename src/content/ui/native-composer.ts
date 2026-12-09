@@ -34,6 +34,7 @@ function effectiveBackground(element: HTMLElement): string {
 /** Extends the native composer without changing native editability. */
 export class NativeComposerHost {
   private layoutForm: HTMLFormElement | null = null;
+  private layoutSurface: HTMLElement | null = null;
   private readonly layoutStyle = document.createElement("style");
 
   constructor(private readonly overlayHost: HTMLElement) {
@@ -44,12 +45,15 @@ export class NativeComposerHost {
   dispose(): void {
     this.layoutForm?.removeAttribute("data-cfpt-wide");
     this.layoutForm = null;
+    this.layoutSurface?.removeAttribute("data-cfpt-surface");
+    this.layoutSurface = null;
     this.layoutStyle.remove();
   }
 
   surface(): HTMLElement | null {
-    const surface = query("composerSurface");
-    return surface instanceof HTMLElement ? surface : null;
+    const body = query("composerSurface");
+    if (!(body instanceof HTMLElement)) return null;
+    return body.closest<HTMLElement>("[data-composer-radius-variant]") ?? body;
   }
 
   form(): HTMLFormElement | null {
@@ -59,6 +63,12 @@ export class NativeComposerHost {
 
   mountOverlay(): void {
     const form = this.form();
+    const surface = this.surface();
+    if (surface !== this.layoutSurface) {
+      this.layoutSurface?.removeAttribute("data-cfpt-surface");
+      this.layoutSurface = surface;
+      surface?.setAttribute("data-cfpt-surface", "");
+    }
     if (form !== this.layoutForm) {
       this.layoutForm?.removeAttribute("data-cfpt-wide");
       this.layoutForm = form;
@@ -102,7 +112,8 @@ export class NativeComposerHost {
       "--cfpt-native-text",
       read("--text-primary", "--color-text-primary", "--color-text") || surfaceStyle.color,
     );
-    this.setThemeVar("--cfpt-native-radius", surfaceStyle.borderRadius);
+    const radius = surfaceStyle.borderStartStartRadius || surfaceStyle.borderRadius;
+    this.setThemeVar("--cfpt-native-radius", radius === "0px" ? "" : radius);
     this.setThemeVar("--cfpt-accent", accent);
     this.setThemeVar(
       "--cfpt-focus",

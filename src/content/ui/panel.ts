@@ -135,6 +135,7 @@ export class Panel {
       this.lastViewKey = viewKey;
       this.stopArmed = false;
       this.renderView(state, passive);
+      if (state.lastLifecycleSignal === "checkpoint-restored") this.toggle(true);
     }
     this.syncProjectFields(state);
     updatePanelDynamic(this.panelEl, state, this.diagnosticsStatus);
@@ -437,10 +438,7 @@ export class Panel {
 
     this.nativeComposer.mountOverlay();
     this.nativeComposer.syncTheme();
-    const attach = this.panelEl.querySelector<HTMLButtonElement>(
-      '[data-action="native-attachments"]',
-    );
-    if (attach) attach.disabled = !plus || plus.hasAttribute("disabled");
+
   }
 
   private onClick(event: Event): void {
@@ -486,12 +484,6 @@ export class Panel {
 
   private onSecondaryAction(target: HTMLElement): void {
     switch (target.dataset["action"]) {
-      case "native-editor":
-        (query("composer") as HTMLElement | null)?.focus();
-        break;
-      case "native-attachments":
-        queryGuideTarget("composerPlusButton")?.click();
-        break;
       case "showqueue":
         this.showQueueEditor();
         break;

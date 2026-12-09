@@ -20,6 +20,7 @@ import { scanPageSignals } from "./page-signals";
 import { healthCheck, queryGuideTarget } from "./selectors";
 import { StreamWatcher } from "./stream-watch";
 import {
+  completedCheckpoint,
   lastAssistantMessage,
   lastMessageRole,
   lastUserMessageText,
@@ -357,6 +358,10 @@ export class RunController {
 
   private checkRuntime(): void {
     if (this.disposed) return;
+    if (this.state.status === "idle") {
+      this.restoreExistingCheckpoint();
+      return;
+    }
     if (this.maybeContinueGitHubPermission()) return;
     if (this.state.status === "paused") {
       if (
@@ -371,6 +376,19 @@ export class RunController {
     if (!isActive(this.state) && this.state.status !== "awaiting_user") return;
     this.pollSignals();
     this.reconcileLiveState(Date.now());
+  }
+
+  private restoreExistingCheckpoint(): void {
+    if (this.state.repo || this.state.idea || this.state.repoName || this.watcher.isStreaming()) {
+      return;
+    }
+    const checkpoint = completedCheckpoint(this.state.conversationId);
+    if (!checkpoint?.marker) return;
+    this.dispatch({
+      type: "RESTORE_CHECKPOINT",
+      marker: checkpoint.marker,
+      assistantKey: checkpoint.key,
+    });
   }
 
   private maybeContinueGitHubPermission(): boolean {
@@ -458,7 +476,7 @@ export class RunController {
   }
 
   private observeAssistant(message: AssistantMessage, now: number): void {
-    const marker = parseMarker(message.text);
+    const marker = message.marker ?? parseMarker(message.text);
     if (marker) {
       this.resetObservedAssistant();
       this.dispatch({
@@ -502,7 +520,7 @@ export class RunController {
     this.resetObservedAssistant();
     this.dispatch({
       type: "REPLY_COMPLETE",
-      marker: parseMarker(text),
+      marker: (assistantKey ? live?.marker : undefined) ?? parseMarker(text),
       text,
       ...(assistantKey ? { assistantKey } : {}),
     });

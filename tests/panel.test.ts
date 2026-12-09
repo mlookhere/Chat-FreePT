@@ -400,7 +400,7 @@ describe("shared composer focus and clipboard", () => {
     }
   });
 
-  it("uses the original native editor and attachment menu from companion controls", () => {
+  it("keeps the original native editor and attachment menu in the shared workspace", () => {
     onboardingDone();
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
@@ -408,9 +408,9 @@ describe("shared composer focus and clipboard", () => {
     const plus = nativeForm().querySelector<HTMLButtonElement>('[data-testid="composer-plus-btn"]')!;
     const click = vi.fn();
     plus.addEventListener("click", click);
-    overlayHost().querySelector<HTMLButtonElement>('[data-action="native-attachments"]')?.click();
+    plus.click();
     expect(click).toHaveBeenCalledTimes(1);
-    overlayHost().querySelector<HTMLButtonElement>('[data-action="native-editor"]')?.click();
+    nativeComposer().focus();
     expect(document.activeElement).toBe(nativeComposer());
   });
 

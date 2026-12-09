@@ -1,10 +1,13 @@
 // Only the active composer and its known width-constraining wrapper are widened.
 export const NATIVE_COMPOSER_CSS = `
-#thread-bottom:has(form[data-cfpt-wide]) {
+#thread-bottom:has(form[data-cfpt-wide]),
+[data-map-composer-conversation]:has(form[data-cfpt-wide]) {
   --thread-content-max-width: 1400px;
 }
 #thread-bottom [class*="max-w-"]:has(form[data-cfpt-wide]),
 #thread-bottom [class*="--thread-content-max-width"]:has(form[data-cfpt-wide]),
+[data-map-composer-conversation] [class*="max-w-"]:has(form[data-cfpt-wide]),
+[data-map-composer-conversation] [class*="--thread-content-max-width"]:has(form[data-cfpt-wide]),
 form[data-cfpt-wide] {
   width: 100%;
   max-width: min(100%, 1400px);
@@ -20,7 +23,7 @@ form[data-cfpt-wide] [data-composer-input] {
   min-height: 0;
   min-width: 0;
 }
-form[data-cfpt-wide]:has(+ #cfpt-overlay-root[data-expanded="true"]) [data-composer-body] {
+form[data-cfpt-wide]:has(+ #cfpt-overlay-root[data-expanded="true"]) [data-cfpt-surface] {
   border-end-start-radius: 0;
   border-end-end-radius: 0;
 }
@@ -256,8 +259,8 @@ button, textarea, input, select { font: inherit; }
   gap: 4px 8px;
   min-height: 30px;
   padding: 2px 8px;
-  background: color-mix(in srgb, var(--cfpt-accent) 7%, var(--cfpt-surface));
-  border-bottom: 1px solid var(--cfpt-border);
+  background: transparent;
+  border-bottom: 0;
 }
 .cfpt-panel-head strong {
   font-size: 13px;
@@ -355,16 +358,16 @@ textarea:focus, input:focus, select:focus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--cfpt-border-strong);
-  border-radius: 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   padding: 5px 10px;
   min-height: 28px;
   font-size: 12px;
   font-weight: 650;
   line-height: 1.2;
   cursor: pointer;
-  background: var(--cfpt-field-surface);
-  color: var(--cfpt-text);
+  background: transparent;
+  color: var(--cfpt-muted);
   margin-right: 4px;
   margin-top: 3px;
   text-decoration: none;
@@ -567,5 +570,18 @@ textarea:focus, input:focus, select:focus {
 }
 `;
 
-// Native CSS scope keeps extension styles local without retargeting editable events.
-export const OVERLAY_CSS = `@scope (#cfpt-overlay-root) { ${PANEL_CSS.replaceAll(":host", ":scope")} }`;
+// Shared rules have an explicit root ID in the light DOM, restoring isolation and specificity.
+export const OVERLAY_CSS = `@scope (#cfpt-overlay-root) {
+  ${PANEL_CSS.replaceAll(":host", ":scope#cfpt-overlay-root")}
+}
+#cfpt-overlay-root {
+  font: inherit;
+}
+#cfpt-overlay-root .cfpt-panel,
+#cfpt-overlay-root .cfpt-body {
+  background: var(--cfpt-surface);
+}
+#cfpt-overlay-root .cfpt-btn {
+  font-family: inherit;
+}
+`;

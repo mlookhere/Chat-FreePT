@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   healthCheck: vi.fn(),
   queryGuideTarget: vi.fn(),
   scanPageSignals: vi.fn(),
+  completedCheckpoint: vi.fn(),
   lastAssistantMessage: vi.fn(),
   lastUserMessageText: vi.fn(),
   lastMessageRole: vi.fn(),
@@ -76,6 +77,7 @@ vi.mock("../src/common/storage", () => ({
 }));
 
 vi.mock("../src/content/transcript", () => ({
+  completedCheckpoint: mocks.completedCheckpoint,
   lastAssistantMessage: mocks.lastAssistantMessage,
   lastMessageRole: mocks.lastMessageRole,
   lastUserMessageText: mocks.lastUserMessageText,

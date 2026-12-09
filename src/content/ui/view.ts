@@ -33,6 +33,8 @@ const LIFECYCLE_LABEL: Record<string, string> = {
   "conversation-handoff-started": "New conversation started",
   "interruption-resumed": "Interruption resumed",
   "interruption-recovered": "Interruption recovered",
+  "checkpoint-restored": "Existing conversation detected",
+  "checkpoint-resumed": "Existing project resumed",
 };
 
 function humanizeToken(value: string): string {
@@ -166,11 +168,9 @@ function toolbarHtml(state: RunState, passive: boolean, running: boolean): strin
         <span class="cfpt-chip">${esc(phaseLabel(state.phase))}</span>
         <span class="cfpt-chip" title="Assistant-reported CI; not independently verified">CI: ${esc(state.lastMarker?.ci ?? "Unknown")}</span>
         ${passive ? "" : '<span class="cfpt-chip" title="Chat FreePT keeps the project moving automatically">Continuous mode</span>'}
-        ${item ? `<span class="cfpt-chip">Item ${esc(item)}</span>` : ""}
+        ${item ? `<span class="cfpt-chip" title="${esc(item)}">${esc(item)}</span>` : ""}
       </div>
       ${running ? runningHtml(state) : ""}
-      <button class="cfpt-btn" type="button" data-action="native-editor">Write in chat</button>
-      <button class="cfpt-btn" type="button" data-action="native-attachments">Attachments &amp; tools</button>
       <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
     </div>
   `;
