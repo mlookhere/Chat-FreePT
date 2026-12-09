@@ -153,14 +153,14 @@ describe("native composer launcher placement", () => {
     expect(PANEL_CSS).toContain("pointer-events: none");
   });
 
-  it("mounts the extended surface in the exact native composer-body slot", () => {
+  it("mounts the controls alongside the native form, outside its event boundary", () => {
     onboardingDone();
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
 
-    expect(overlayHost().parentElement).toBe(nativeSurface());
-    expect(nativeSurface().contains(overlayHost())).toBe(true);
-    expect(nativeForm().contains(overlayHost())).toBe(true);
+    expect(nativeForm().nextElementSibling).toBe(overlayHost());
+    expect(overlayHost().parentElement).toBe(nativeForm().parentElement);
+    expect(nativeForm().contains(overlayHost())).toBe(false);
     expect(host().dataset["cfptLauncher"]).toBe("airplane");
   });
 
@@ -179,7 +179,7 @@ describe("native composer launcher placement", () => {
 
     const plus = replacement.querySelector('[data-testid="composer-plus-btn"]');
     expect(plus?.nextElementSibling).toBe(host());
-    expect(overlayHost().parentElement).toBe(replacement);
+    expect(nativeForm().nextElementSibling).toBe(overlayHost());
     expect(document.querySelectorAll("#cfpt-root")).toHaveLength(1);
     expect(document.querySelectorAll("#cfpt-overlay-root")).toHaveLength(1);
   });
@@ -351,6 +351,34 @@ describe("integrated composer interaction", () => {
     const body = overlayShadow().querySelector<HTMLElement>(".cfpt-body");
     body?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(host().dataset["expanded"]).toBe("false");
+  });
+
+  it("keeps project input nodes stable through draft updates and clipboard events", () => {
+    onboardingDone();
+    const state = newRunState("conversation-1", 1);
+    const panel = makePanel();
+    panel.render(state);
+    panel.toggle(true);
+    const field = overlayShadow().querySelector<HTMLInputElement>('[data-ref="reponame"]')!;
+    const nativeHandler = vi.fn();
+    for (const type of ["keydown", "beforeinput", "paste", "copy", "cut"]) {
+      nativeForm().addEventListener(type, nativeHandler, true);
+    }
+    field.focus();
+    field.value = "owner/project";
+    field.setSelectionRange(3, 7);
+    panel.render({ ...state, repoName: field.value });
+    expect(overlayShadow().querySelector('[data-ref="reponame"]')).toBe(field);
+    expect(overlayShadow().activeElement).toBe(field);
+    expect(field.selectionStart).toBe(3);
+    expect(field.selectionEnd).toBe(7);
+    for (const type of ["keydown", "beforeinput", "paste", "copy", "cut"]) {
+      const event = new Event(type, { bubbles: true, composed: true, cancelable: true });
+      field.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(nativeHandler).not.toHaveBeenCalled();
+    expect(nativeComposer().getAttribute("contenteditable")).toBe("true");
   });
 
   it("leaves native paste events and the native draft under ChatGPT control", () => {

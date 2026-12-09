@@ -11,6 +11,11 @@ form[data-cfpt-wide] {
   min-width: 0;
   margin-inline: auto;
 }
+form[data-cfpt-wide] + #cfpt-overlay-root {
+  width: 100%;
+  max-width: min(100%, 1400px);
+  margin-inline: auto;
+}
 form[data-cfpt-wide] [data-composer-input] {
   min-height: 0;
   min-width: 0;
@@ -136,6 +141,9 @@ export const PANEL_CSS = `
   height: auto;
   min-width: 0;
   pointer-events: auto;
+  background: var(--cfpt-surface);
+  border-radius: 0 0 var(--cfpt-radius) var(--cfpt-radius);
+  color: var(--cfpt-text);
 }
 * {
   box-sizing: border-box;
@@ -317,6 +325,10 @@ textarea, input[type="text"] {
   padding: 10px 12px;
   font-size: 13px;
   caret-color: var(--cfpt-accent);
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
   resize: vertical;
   transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
 }

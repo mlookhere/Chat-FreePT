@@ -63,13 +63,15 @@ export class NativeComposerHost {
       this.layoutForm?.removeAttribute("data-cfpt-wide");
       this.layoutForm = form;
     }
-    form?.setAttribute("data-cfpt-wide", "");
-    const surface = this.surface() ?? form;
-    if (!surface) {
+    if (!form?.parentElement) {
       this.overlayHost.remove();
       return;
     }
-    if (this.overlayHost.parentElement !== surface) surface.appendChild(this.overlayHost);
+    if (!form.hasAttribute("data-cfpt-wide")) form.setAttribute("data-cfpt-wide", "");
+    // A sibling shares the composer layout without inheriting native form capture handlers.
+    if (form.nextElementSibling !== this.overlayHost) {
+      form.insertAdjacentElement("afterend", this.overlayHost);
+    }
   }
 
   syncTheme(): void {

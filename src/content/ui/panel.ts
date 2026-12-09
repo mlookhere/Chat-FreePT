@@ -135,15 +135,29 @@ export class Panel {
       this.stopArmed = false;
       this.renderView(state, passive);
     }
+    this.syncProjectFields(state);
     updatePanelDynamic(this.panelEl, state, this.diagnosticsStatus);
     this.mount();
+  }
+
+  private syncProjectFields(state: RunState): void {
+    const fields = { reponame: state.repo ?? state.repoName, idea: state.idea };
+    for (const [ref, value] of Object.entries(fields)) {
+      const field = this.panelEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+        `[data-ref="${ref}"]`,
+      );
+      if (!field || field === this.shadow.activeElement || field.value === value) continue;
+      field.value = value;
+    }
   }
 
   private renderView(state: RunState, passive: boolean): void {
     const sameConversation = this.lastConversationId === state.conversationId;
     this.lastConversationId = state.conversationId;
     const sections = this.panelEl.querySelectorAll<HTMLDetailsElement>("details[open]");
-    const openSections = sameConversation ? Array.from(sections, (el) => el.dataset["section"]) : [];
+    const openSections = sameConversation
+      ? Array.from(sections, (el) => el.dataset["section"])
+      : [];
     const queue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
     const reply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
     const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
@@ -291,13 +305,12 @@ export class Panel {
         this.persistProjectDraftField(field);
       }
     });
-    this.shadow.addEventListener("paste", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("compositionstart", (event) =>
-      this.stopComposerPropagation(event),
-    );
-    this.shadow.addEventListener("compositionupdate", (event) =>
-      this.stopComposerPropagation(event),
-    );
+    for (const type of ["copy", "cut", "paste"]) {
+      this.shadow.addEventListener(type, (event) => this.stopComposerPropagation(event));
+    }
+    for (const type of ["compositionstart", "compositionupdate"]) {
+      this.shadow.addEventListener(type, (event) => this.stopComposerPropagation(event));
+    }
     this.shadow.addEventListener("compositionend", (event) => this.stopComposerPropagation(event));
     this.shadow.addEventListener("keyup", (event) => this.stopComposerPropagation(event));
     this.shadow.addEventListener("keydown", (event) => {

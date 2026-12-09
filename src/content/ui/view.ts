@@ -106,8 +106,6 @@ export function panelViewKey(state: RunState, passive: boolean): string {
     state.errorCode,
     state.planSummary,
     state.repo,
-    state.repoName,
-    state.idea,
     state.lastUserText,
     checkpointViewKey(state.lastMarker),
     state.lastLifecycleSignal,
