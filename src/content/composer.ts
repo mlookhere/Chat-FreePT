@@ -262,6 +262,12 @@ function submitNativeButton(button: HTMLButtonElement): void {
   button.click();
 }
 
+function sendBlockReason(isStreaming: () => boolean): string | null {
+  if (extensionFieldFocused()) return "finish editing the FreePT field";
+  if (isStreaming()) return "generation already in progress";
+  return null;
+}
+
 export interface SendResult {
   ok: boolean;
   error?: string;
@@ -286,8 +292,8 @@ export async function clickSend(
     if (!editor || !composerMatchesPrompt(prompt)) {
       return { ok: false, error: "staged prompt changed; draft preserved" };
     }
-    if (isStreaming()) return { ok: false, error: "generation already in progress" };
-    if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
+    const blocked = sendBlockReason(isStreaming);
+    if (blocked) return { ok: false, error: blocked };
 
     submitNativeButton(btn);
     const confirmed = await waitFor(

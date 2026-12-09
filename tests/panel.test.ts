@@ -375,6 +375,9 @@ describe("integrated composer interaction", () => {
     expect(nativeComposer().getAttribute("contenteditable")).toBe("true");
   });
 
+});
+
+describe("shared composer focus and clipboard", () => {
   it("exposes actual editable targets to document-level shortcuts", () => {
     onboardingDone();
     const panel = makePanel();
