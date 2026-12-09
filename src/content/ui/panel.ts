@@ -152,7 +152,6 @@ export class Panel {
     const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
     const queueOpen = queueEditor !== null && !queueEditor.classList.contains("cfpt-hidden");
     const active = this.shadow.activeElement;
-    const focusedRef = active instanceof HTMLElement ? active.dataset["ref"] : undefined;
 
     this.panelEl.innerHTML = renderPanelBody(state, passive);
     if (!sameConversation) return;
@@ -166,15 +165,19 @@ export class Panel {
     if (queue && nextQueue && queueOpen) {
       this.panelEl.querySelector('[data-ref="queue-editor"]')?.classList.remove("cfpt-hidden");
     }
-    const focusedField = Array.from(
+    this.restoreFieldFocus(active);
+  }
+
+  private restoreFieldFocus(active: Element | null): void {
+    if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)) return;
+    const ref = active.dataset["ref"];
+    if (!ref) return;
+    const field = Array.from(
       this.panelEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea"),
-    ).find((field) => focusedRef && field.dataset["ref"] === focusedRef);
-    if (focusedField) {
-      focusedField.focus({ preventScroll: true });
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
-        focusedField.setSelectionRange(active.selectionStart, active.selectionEnd);
-      }
-    }
+    ).find((candidate) => candidate.dataset["ref"] === ref);
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(active.selectionStart, active.selectionEnd);
   }
 
   dispose(): void {

@@ -102,72 +102,90 @@ export function panelViewKey(state: RunState, passive: boolean): string {
   return JSON.stringify([
     state.phase,
     state.status,
-    state.pauseReason ?? "",
-    state.errorCode ?? "",
-    state.planSummary ?? "",
-    state.repo ?? "",
+    state.pauseReason,
+    state.errorCode,
+    state.planSummary,
+    state.repo,
     state.repoName,
     state.idea,
-    state.lastUserText ?? "",
-    state.lastMarker?.status ?? "",
-    state.lastMarker?.item ?? "",
-    state.lastMarker?.note ?? "",
-    state.lastMarker?.url ?? "",
-    state.lastMarker?.branch ?? "",
-    state.lastMarker?.issue ?? "",
-    state.lastMarker?.pr ?? "",
-    state.lastMarker?.ci ?? "",
-    state.lastMarker?.checks ?? "",
-    state.lastMarker?.actions ?? "",
-    state.lastLifecycleSignal ?? "",
+    state.lastUserText,
+    checkpointViewKey(state.lastMarker),
+    state.lastLifecycleSignal,
     queuedMessages(state),
     passive,
   ]);
 }
 
-export function renderPanelBody(state: RunState, passive: boolean): string {
-  const health = healthCheck();
-  const showHealthWarning =
-    state.status === "error" &&
-    state.errorCode === "composer-insert-failed" &&
-    health.missing.length > 0;
-  const warning = showHealthWarning
-    ? `<div class="cfpt-warn">ChatGPT's page structure changed — missing: ${esc(
-        health.missing.join(", "),
-      )}. Auto-run cannot operate until the extension is updated.</div>`
-    : "";
+function checkpointViewKey(marker: RunState["lastMarker"]): unknown[] {
+  if (!marker) return [];
+  return [
+    marker.status,
+    marker.item,
+    marker.note,
+    marker.url,
+    marker.branch,
+    marker.issue,
+    marker.pr,
+    marker.ci,
+    marker.checks,
+    marker.actions,
+  ];
+}
 
-  const context = conversationContextHtml(state);
-  const checkpoint = checkpointHtml(state);
+export function renderPanelBody(state: RunState, passive: boolean): string {
   const running =
     !passive && ["inserting", "sending", "streaming", "cooldown"].includes(state.status);
-  const details = [
+  const content = passive ? passiveHtml(state) : running ? "" : statusBodyHtml(state);
+  const note = state.lastMarker?.note;
+  return `
+    ${toolbarHtml(state, passive, running)}
+    <div class="cfpt-body">
+      ${healthWarningHtml(state)}
+      ${content}
+      ${note ? `<p class="cfpt-latest-note" title="${esc(note)}">${esc(note)}</p>` : ""}
+      <div class="cfpt-drawers">${drawersHtml(state, passive, running)}</div>
+    </div>
+  `;
+}
+
+function healthWarningHtml(state: RunState): string {
+  if (state.status !== "error" || state.errorCode !== "composer-insert-failed") return "";
+  const { missing } = healthCheck();
+  if (!missing.length) return "";
+  return `<div class="cfpt-warn">ChatGPT's page structure changed — missing: ${esc(
+    missing.join(", "),
+  )}. Auto-run cannot operate until the extension is updated.</div>`;
+}
+
+function toolbarHtml(state: RunState, passive: boolean, running: boolean): string {
+  const repo = esc(state.repo ?? "No repository selected");
+  const item = state.lastMarker?.item;
+  return `
+    <div class="cfpt-panel-head">
+      <strong>Chat FreePT</strong>
+      <div class="cfpt-summary">
+        <span class="cfpt-repo" title="${repo}">${repo}</span>
+        <span class="cfpt-chip">${esc(phaseLabel(state.phase))}</span>
+        <span class="cfpt-chip" title="Assistant-reported CI; not independently verified">CI: ${esc(state.lastMarker?.ci ?? "Unknown")}</span>
+        ${passive ? "" : '<span class="cfpt-chip" title="Chat FreePT keeps the project moving automatically">Continuous mode</span>'}
+        ${item ? `<span class="cfpt-chip">Item ${esc(item)}</span>` : ""}
+      </div>
+      ${running ? runningHtml(state) : ""}
+      <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
+    </div>
+  `;
+}
+
+function drawersHtml(state: RunState, passive: boolean, running: boolean): string {
+  const context = conversationContextHtml(state);
+  const checkpoint = checkpointHtml(state);
+  return [
     passive ? "" : automationControlsHtml(state),
     running ? detailHtml("activity", "Activity", activityHtml()) : "",
     context ? detailHtml("context", "Last user message", context) : "",
     checkpoint ? detailHtml("checkpoint", "Checkpoint", checkpoint) : "",
     detailHtml("diagnostics", "Diagnostics", diagnosticsHtml()),
   ].join("");
-  return `
-    <div class="cfpt-panel-head">
-      <strong>Chat FreePT</strong>
-      <div class="cfpt-summary">
-        <span class="cfpt-repo" title="${esc(state.repo ?? "No repository selected")}">${esc(state.repo ?? "No repository selected")}</span>
-        <span class="cfpt-chip">${esc(phaseLabel(state.phase))}</span>
-        <span class="cfpt-chip" title="Assistant-reported CI; not independently verified">CI: ${esc(state.lastMarker?.ci ?? "Unknown")}</span>
-        ${passive ? "" : '<span class="cfpt-chip" title="Chat FreePT keeps the project moving automatically">Continuous mode</span>'}
-        ${state.lastMarker?.item ? `<span class="cfpt-chip">Item ${esc(state.lastMarker.item)}</span>` : ""}
-      </div>
-      ${running ? runningHtml(state) : ""}
-      <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
-    </div>
-    <div class="cfpt-body">
-      ${warning}
-      ${passive ? passiveHtml(state) : running ? "" : statusBodyHtml(state)}
-      ${state.lastMarker?.note ? `<p class="cfpt-latest-note" title="${esc(state.lastMarker.note)}">${esc(state.lastMarker.note)}</p>` : ""}
-      <div class="cfpt-drawers">${details}</div>
-    </div>
-  `;
 }
 
 function detailHtml(id: string, label: string, body: string): string {

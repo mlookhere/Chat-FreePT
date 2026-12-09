@@ -56,7 +56,9 @@ describe("panel continuation controls", () => {
     current.render({ ...newRunState("c1", 1), phase: "planning", status: "streaming" });
 
     expect(shadow.textContent).toContain("Continuous mode");
-    expect(shadow.textContent).toContain("keeps the project moving automatically");
+    expect(
+      shadow.querySelector('[title="Chat FreePT keeps the project moving automatically"]'),
+    ).not.toBeNull();
     expect(shadow.querySelector('[data-action="auto-continue"]')).toBeNull();
     expect(onEvent).not.toHaveBeenCalled();
   });
