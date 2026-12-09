@@ -1,13 +1,12 @@
 // Only the active composer and its known width-constraining wrapper are widened.
 export const NATIVE_COMPOSER_CSS = `
 #thread-bottom:has(form[data-cfpt-wide]),
-[data-map-composer-conversation]:has(form[data-cfpt-wide]) {
+[data-thread-composer-backdrop]:has(form[data-cfpt-wide]) {
   --thread-content-max-width: 1400px;
 }
 #thread-bottom [class*="max-w-"]:has(form[data-cfpt-wide]),
 #thread-bottom [class*="--thread-content-max-width"]:has(form[data-cfpt-wide]),
-[data-map-composer-conversation] [class*="max-w-"]:has(form[data-cfpt-wide]),
-[data-map-composer-conversation] [class*="--thread-content-max-width"]:has(form[data-cfpt-wide]),
+[data-thread-composer-backdrop]:has(form[data-cfpt-wide]),
 form[data-cfpt-wide] {
   width: 100%;
   max-width: min(100%, 1400px);
@@ -570,9 +569,14 @@ textarea:focus, input:focus, select:focus {
 }
 `;
 
-// Shared rules have an explicit root ID in the light DOM, restoring isolation and specificity.
+// Convert shadow host selectors into valid light-DOM selectors before applying shared CSS.
+const overlayRules = PANEL_CSS.replace(/:host\(([^)]+)\)/g, ":scope#cfpt-overlay-root$1").replaceAll(
+  ":host",
+  ":scope#cfpt-overlay-root",
+);
+
 export const OVERLAY_CSS = `@scope (#cfpt-overlay-root) {
-  ${PANEL_CSS.replaceAll(":host", ":scope#cfpt-overlay-root")}
+  ${overlayRules}
 }
 #cfpt-overlay-root {
   font: inherit;

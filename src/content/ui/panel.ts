@@ -438,7 +438,6 @@ export class Panel {
 
     this.nativeComposer.mountOverlay();
     this.nativeComposer.syncTheme();
-
   }
 
   private onClick(event: Event): void {

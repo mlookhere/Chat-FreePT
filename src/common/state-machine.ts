@@ -692,18 +692,20 @@ function reduceSystemEvent(ctx: ReduceContext, event: SystemEvent): boolean {
   }
 }
 
+const RESTORABLE_PHASES = new Set<string>(["planning", "developing", "testing", "complete"]);
+
 function restoreCheckpoint(ctx: ReduceContext, marker: Marker, key: string): boolean {
   const state = ctx.state;
   if (state.status !== "idle" || state.repo || state.idea || state.repoName) return false;
   const repo = normalizeRepositoryInput(marker.repo ?? "");
   const phase = marker.phase?.toLowerCase().replaceAll(" ", "_");
   if (!repo || marker.version !== 1 || !marker.item || !marker.note) return false;
-  if (phase !== "planning" && phase !== "developing" && phase !== "testing") return false;
+  if (!phase || !RESTORABLE_PHASES.has(phase)) return false;
 
   state.repo = repo;
   state.repoName = repo;
   state.repoMode = "existing";
-  state.phase = phase;
+  state.phase = phase as RunState["phase"];
   state.lastMarker = marker;
   state.lastProcessedAssistantKey = key;
   state.lastLifecycleSignal = "checkpoint-restored";
