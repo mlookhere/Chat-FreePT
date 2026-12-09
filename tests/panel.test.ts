@@ -692,9 +692,8 @@ describe("compact composer workspace", () => {
     ).toBe(false);
     panel.render({ ...state, conversationId: "conversation-2" });
     expect(drawer().open).toBe(false);
-    expect(overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')?.value).toBe(
-      "",
-    );
+    const reset = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
+    expect(reset?.value).toBe("");
   });
 
   it("removes width ownership from a replaced native form", async () => {

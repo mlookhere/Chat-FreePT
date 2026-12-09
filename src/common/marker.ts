@@ -2,7 +2,8 @@ import type { Marker, MarkerStatus } from "./types";
 
 const STATUS_LINE =
   /CHATFREEPT_STATUS\s*:\s*(CONTINUE|NEEDS(?:[_ -]+)INPUT|PLAN(?:[_ -]+)READY|TESTING|COMPLETE|ERROR)\b/gi;
-const FIELD_LINE = /^\s*(V|PHASE|REPO|ITEM|NOTE|URL|BRANCH|ISSUE|PR|CI|CHECKS|ACTIONS)\s*:\s*(.+?)\s*$/i;
+const FIELD_LINE =
+  /^\s*(V|PHASE|REPO|ITEM|NOTE|URL|BRANCH|ISSUE|PR|CI|CHECKS|ACTIONS)\s*:\s*(.+?)\s*$/i;
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 
 const STATUS_LABEL: Record<MarkerStatus, string> = {

@@ -142,11 +142,8 @@ export class Panel {
   private renderView(state: RunState, passive: boolean): void {
     const sameConversation = this.lastConversationId === state.conversationId;
     this.lastConversationId = state.conversationId;
-    const openSections = sameConversation
-      ? Array.from(this.panelEl.querySelectorAll<HTMLDetailsElement>("details[open]"), (el) =>
-          el.dataset["section"],
-        )
-      : [];
+    const sections = this.panelEl.querySelectorAll<HTMLDetailsElement>("details[open]");
+    const openSections = sameConversation ? Array.from(sections, (el) => el.dataset["section"]) : [];
     const queue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
     const reply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
     const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
@@ -556,9 +553,8 @@ export class Panel {
   }
 
   private hideQueueEditor(): void {
-    this.panelEl
-      .querySelector<HTMLElement>('[data-ref="queue-editor"]')
-      ?.classList.add("cfpt-hidden");
+    const editor = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-editor"]');
+    editor?.classList.add("cfpt-hidden");
   }
 
   private saveQueuedMessage(): void {
