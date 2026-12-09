@@ -3,8 +3,7 @@ import { newRunState } from "../src/common/state-machine";
 import { Panel, type PanelHooks } from "../src/content/ui/panel";
 import { installChromeMock } from "./chrome-mock";
 
-let shadow: ShadowRoot;
-let attachShadowSpy: ReturnType<typeof vi.spyOn>;
+let controls: HTMLElement;
 let panel: Panel | undefined;
 
 function fixture(): void {
@@ -26,6 +25,7 @@ function makePanel(onEvent = vi.fn()): { panel: Panel; onEvent: ReturnType<typeo
     getHandoffPrompt: vi.fn(() => "handoff"),
   };
   panel = new Panel(hooks);
+  controls = document.getElementById("cfpt-overlay-root")!;
   return { panel, onEvent };
 }
 
@@ -33,21 +33,11 @@ beforeEach(() => {
   const stores = installChromeMock();
   stores.local["cfpt:onboarding:v1"] = { setupShown: true };
   fixture();
-
-  const original = HTMLElement.prototype.attachShadow;
-  attachShadowSpy = vi.spyOn(HTMLElement.prototype, "attachShadow").mockImplementation(function (
-    this: HTMLElement,
-    init: ShadowRootInit,
-  ) {
-    shadow = original.call(this, init);
-    return shadow;
-  });
 });
 
 afterEach(() => {
   panel?.dispose();
   panel = undefined;
-  attachShadowSpy.mockRestore();
 });
 
 describe("panel continuation controls", () => {
@@ -55,11 +45,11 @@ describe("panel continuation controls", () => {
     const { panel: current, onEvent } = makePanel();
     current.render({ ...newRunState("c1", 1), phase: "planning", status: "streaming" });
 
-    expect(shadow.textContent).toContain("Continuous mode");
+    expect(controls.textContent).toContain("Continuous mode");
     expect(
-      shadow.querySelector('[title="Chat FreePT keeps the project moving automatically"]'),
+      controls.querySelector('[title="Chat FreePT keeps the project moving automatically"]'),
     ).not.toBeNull();
-    expect(shadow.querySelector('[data-action="auto-continue"]')).toBeNull();
+    expect(controls.querySelector('[data-action="auto-continue"]')).toBeNull();
     expect(onEvent).not.toHaveBeenCalled();
   });
 
@@ -67,13 +57,13 @@ describe("panel continuation controls", () => {
     const { panel: current, onEvent } = makePanel();
     current.render({ ...newRunState("c1", 1), phase: "developing", status: "streaming" });
 
-    shadow.querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
-    const editor = shadow.querySelector<HTMLElement>('[data-ref="queue-editor"]');
-    const input = shadow.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
+    controls.querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
+    const editor = controls.querySelector<HTMLElement>('[data-ref="queue-editor"]');
+    const input = controls.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
     expect(editor?.classList.contains("cfpt-hidden")).toBe(false);
 
     if (input) input.value = "  Run the accessibility checks next.  ";
-    shadow.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
+    controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
 
     expect(onEvent).toHaveBeenCalledWith({
       type: "USER_QUEUE_NEXT",
@@ -93,23 +83,23 @@ describe("panel Ultra Code queue and checkpoint", () => {
     };
 
     current.render(state);
-    expect(shadow.textContent).toContain("Message queue · 2");
-    expect(shadow.textContent).toContain("Check the release artifact.");
-    expect(shadow.textContent).toContain("Verify the package.");
+    expect(controls.textContent).toContain("Message queue · 2");
+    expect(controls.textContent).toContain("Check the release artifact.");
+    expect(controls.textContent).toContain("Verify the package.");
 
-    shadow.querySelector<HTMLButtonElement>('[data-action="queue-down"][data-index="0"]')?.click();
+    controls.querySelector<HTMLButtonElement>('[data-action="queue-down"][data-index="0"]')?.click();
     expect(onEvent).toHaveBeenCalledWith({
       type: "USER_MOVE_QUEUE",
       index: 0,
       direction: 1,
     });
 
-    shadow
+    controls
       .querySelector<HTMLButtonElement>('[data-action="queue-remove"][data-index="1"]')
       ?.click();
     expect(onEvent).toHaveBeenCalledWith({ type: "USER_REMOVE_QUEUE", index: 1 });
 
-    shadow.querySelector<HTMLButtonElement>('[data-action="clearqueue"]')?.click();
+    controls.querySelector<HTMLButtonElement>('[data-action="clearqueue"]')?.click();
     expect(onEvent).toHaveBeenCalledWith({ type: "USER_CLEAR_QUEUE" });
   });
 
@@ -131,13 +121,13 @@ describe("panel Ultra Code queue and checkpoint", () => {
       },
     });
 
-    expect(shadow.textContent).toContain("Ultra Code checkpoint");
-    expect(shadow.textContent).toContain("owner/project");
-    expect(shadow.textContent).toContain("3/7 — tests");
-    expect(shadow.textContent).toContain("Marker: Continue");
-    expect(shadow.textContent).toContain("Queue: 2");
-    expect(shadow.textContent).toContain("Generation started");
-    expect(shadow.innerHTML).toContain("https://github.com/owner/project/pull/42");
+    expect(controls.textContent).toContain("Ultra Code checkpoint");
+    expect(controls.textContent).toContain("owner/project");
+    expect(controls.textContent).toContain("3/7 — tests");
+    expect(controls.textContent).toContain("Marker: Continue");
+    expect(controls.textContent).toContain("Queue: 2");
+    expect(controls.textContent).toContain("Generation started");
+    expect(controls.innerHTML).toContain("https://github.com/owner/project/pull/42");
   });
 });
 
@@ -159,12 +149,12 @@ describe("panel checkpoint language and terminal states", () => {
       },
     });
 
-    expect(shadow.textContent).toContain("Plan ready");
-    expect(shadow.textContent).toContain("Marker: Needs input");
-    expect(shadow.textContent).toContain("Last lifecycle: Generation interrupted");
-    expect(shadow.textContent).not.toContain("plan_ready");
-    expect(shadow.textContent).not.toContain("NEEDS_INPUT");
-    expect(shadow.textContent).not.toContain("generation-interrupted");
+    expect(controls.textContent).toContain("Plan ready");
+    expect(controls.textContent).toContain("Marker: Needs input");
+    expect(controls.textContent).toContain("Last lifecycle: Generation interrupted");
+    expect(controls.textContent).not.toContain("plan_ready");
+    expect(controls.textContent).not.toContain("NEEDS_INPUT");
+    expect(controls.textContent).not.toContain("generation-interrupted");
   });
 
   it("renders testing as an intentional human checkpoint", () => {
@@ -179,10 +169,10 @@ describe("panel checkpoint language and terminal states", () => {
       pauseReason: "Please verify the extension in Chrome.",
     });
 
-    expect(shadow.textContent).toContain("Ready for testing");
-    expect(shadow.textContent).toContain("Please verify the extension in Chrome.");
-    expect(shadow.querySelector('[data-ref="reply"]')).not.toBeNull();
-    expect(shadow.textContent).not.toContain("TESTING");
+    expect(controls.textContent).toContain("Ready for testing");
+    expect(controls.textContent).toContain("Please verify the extension in Chrome.");
+    expect(controls.querySelector('[data-ref="reply"]')).not.toBeNull();
+    expect(controls.textContent).not.toContain("TESTING");
   });
 
   it("dispatches New project through the machine event channel", () => {
@@ -193,7 +183,7 @@ describe("panel checkpoint language and terminal states", () => {
       status: "complete",
     });
 
-    shadow.querySelector<HTMLButtonElement>('[data-action="newproject"]')?.click();
+    controls.querySelector<HTMLButtonElement>('[data-action="newproject"]')?.click();
     expect(onEvent).toHaveBeenCalledWith({ type: "USER_NEW_PROJECT" });
   });
 
@@ -201,8 +191,8 @@ describe("panel checkpoint language and terminal states", () => {
     const { panel: current } = makePanel();
     current.render(newRunState("c1", 1));
 
-    expect(shadow.textContent).toContain("Continuous mode");
-    expect(shadow.querySelector('[data-action="auto-continue"]')).toBeNull();
-    expect(shadow.querySelector('[data-action="showqueue"]')).toBeNull();
+    expect(controls.textContent).toContain("Continuous mode");
+    expect(controls.querySelector('[data-action="auto-continue"]')).toBeNull();
+    expect(controls.querySelector('[data-action="showqueue"]')).toBeNull();
   });
 });

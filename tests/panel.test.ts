@@ -60,12 +60,6 @@ function overlayHost(): HTMLElement {
   return element;
 }
 
-function overlayShadow(): ShadowRoot {
-  const root = shadows.at(-1);
-  if (!root) throw new Error("Chat FreePT overlay shadow missing");
-  return root;
-}
-
 function launcherShadow(): ShadowRoot {
   for (const root of shadows) {
     if (root.querySelector(".cfpt-launcher")) return root;
@@ -316,7 +310,7 @@ describe("native companion lifecycle", () => {
     });
     panel.toggle(true);
 
-    expect(overlayShadow().textContent).not.toContain("page structure changed");
+    expect(overlayHost().textContent).not.toContain("page structure changed");
 
     panel.render({
       ...newRunState("conversation-1", 1),
@@ -325,7 +319,7 @@ describe("native companion lifecycle", () => {
       errorCode: "composer-insert-failed",
       pauseReason: "Could not write into the composer",
     });
-    expect(overlayShadow().textContent).toContain("page structure changed");
+    expect(overlayHost().textContent).toContain("page structure changed");
   });
 });
 
@@ -336,7 +330,7 @@ describe("integrated composer interaction", () => {
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
 
-    overlayShadow().querySelector<HTMLButtonElement>('[data-action="close"]')?.click();
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="close"]')?.click();
     expect(host().dataset["expanded"]).toBe("false");
     expect(overlayHost().dataset["expanded"]).toBe("false");
     expect(nativeSurface().style.pointerEvents).toBe("auto");
@@ -348,7 +342,7 @@ describe("integrated composer interaction", () => {
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
 
-    const body = overlayShadow().querySelector<HTMLElement>(".cfpt-body");
+    const body = overlayHost().querySelector<HTMLElement>(".cfpt-body");
     body?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(host().dataset["expanded"]).toBe("false");
   });
@@ -359,7 +353,7 @@ describe("integrated composer interaction", () => {
     const panel = makePanel();
     panel.render(state);
     panel.toggle(true);
-    const field = overlayShadow().querySelector<HTMLInputElement>('[data-ref="reponame"]')!;
+    const field = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]')!;
     const nativeHandler = vi.fn();
     for (const type of ["keydown", "beforeinput", "paste", "copy", "cut"]) {
       nativeForm().addEventListener(type, nativeHandler, true);
@@ -368,8 +362,8 @@ describe("integrated composer interaction", () => {
     field.value = "owner/project";
     field.setSelectionRange(3, 7);
     panel.render({ ...state, repoName: field.value });
-    expect(overlayShadow().querySelector('[data-ref="reponame"]')).toBe(field);
-    expect(overlayShadow().activeElement).toBe(field);
+    expect(overlayHost().querySelector('[data-ref="reponame"]')).toBe(field);
+    expect(document.activeElement).toBe(field);
     expect(field.selectionStart).toBe(3);
     expect(field.selectionEnd).toBe(7);
     for (const type of ["keydown", "beforeinput", "paste", "copy", "cut"]) {
@@ -379,6 +373,42 @@ describe("integrated composer interaction", () => {
     }
     expect(nativeHandler).not.toHaveBeenCalled();
     expect(nativeComposer().getAttribute("contenteditable")).toBe("true");
+  });
+
+  it("exposes actual editable targets to document-level shortcuts", () => {
+    onboardingDone();
+    const panel = makePanel();
+    panel.render(newRunState("conversation-1", 1));
+    panel.toggle(true);
+    const field = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]')!;
+    const seen: EventTarget[] = [];
+    const capture = (event: Event): void => {
+      if (event.target) seen.push(event.target);
+    };
+    document.addEventListener("keydown", capture, true);
+    try {
+      field.focus();
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "t", bubbles: true }));
+      expect(document.activeElement).toBe(field);
+      expect(seen).toEqual([field]);
+      expect(nativeComposer().textContent).toBe("");
+    } finally {
+      document.removeEventListener("keydown", capture, true);
+    }
+  });
+
+  it("uses the original native editor and attachment menu from companion controls", () => {
+    onboardingDone();
+    const panel = makePanel();
+    panel.render(newRunState("conversation-1", 1));
+    panel.toggle(true);
+    const plus = nativeForm().querySelector<HTMLButtonElement>('[data-testid="composer-plus-btn"]')!;
+    const click = vi.fn();
+    plus.addEventListener("click", click);
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="native-attachments"]')?.click();
+    expect(click).toHaveBeenCalledTimes(1);
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="native-editor"]')?.click();
+    expect(document.activeElement).toBe(nativeComposer());
   });
 
   it("leaves native paste events and the native draft under ChatGPT control", () => {
@@ -434,8 +464,8 @@ describe("persisted conversation context", () => {
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
 
-    const repo = overlayShadow().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
+    const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
+    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
     if (!repo || !idea) throw new Error("repository setup inputs missing");
 
     repo.focus();
@@ -457,8 +487,8 @@ describe("persisted conversation context", () => {
       idea: "keep this project idea",
     };
     panel.render(restored);
-    const restoredRepo = overlayShadow().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const restoredIdea = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
+    const restoredRepo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
+    const restoredIdea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
     expect(restoredRepo?.value).toBe("owner/persisted");
     expect(restoredIdea?.value).toBe("keep this project idea");
   });
@@ -477,14 +507,14 @@ describe("persisted conversation context", () => {
     });
     panel.toggle(true);
 
-    expect(overlayShadow().textContent).toContain("Last user message");
-    expect(overlayShadow().textContent).toContain(
+    expect(overlayHost().textContent).toContain("Last user message");
+    expect(overlayHost().textContent).toContain(
       "Use the existing repo and keep the current architecture.",
     );
-    expect(overlayShadow().querySelectorAll('[data-ref="queue-item"]')).toHaveLength(3);
-    expect(overlayShadow().textContent).toContain("first queued request");
-    expect(overlayShadow().textContent).toContain("second queued request");
-    expect(overlayShadow().textContent).toContain("third queued request");
+    expect(overlayHost().querySelectorAll('[data-ref="queue-item"]')).toHaveLength(3);
+    expect(overlayHost().textContent).toContain("first queued request");
+    expect(overlayHost().textContent).toContain("second queued request");
+    expect(overlayHost().textContent).toContain("third queued request");
   });
 });
 
@@ -496,12 +526,12 @@ describe("conversation repository setup", () => {
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
 
-    const repo = overlayShadow().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
+    const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
+    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
     if (!repo || !idea) throw new Error("repository setup inputs missing");
     repo.value = "https://github.com/Owner/weather-board.git";
     idea.value = "Build a tiny weather dashboard";
-    overlayShadow().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
 
     expect(onEvent).toHaveBeenCalledWith({
       type: "USER_START",
@@ -518,15 +548,15 @@ describe("conversation repository setup", () => {
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
 
-    const repo = overlayShadow().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
+    const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
+    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
     if (!repo || !idea) throw new Error("repository setup inputs missing");
     repo.value = "weather-board";
     idea.value = "Build it";
-    overlayShadow().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
 
     expect(onEvent).not.toHaveBeenCalled();
-    expect(overlayShadow().textContent).toContain("Enter a valid owner/repo");
+    expect(overlayHost().textContent).toContain("Enter a valid owner/repo");
   });
 
   it("renders the project repository read-only while the project is running", () => {
@@ -535,10 +565,10 @@ describe("conversation repository setup", () => {
     panel.render({ ...newRunState("conversation-1", 1), repo: "owner/project" });
     panel.toggle(true);
 
-    const repo = overlayShadow().querySelector<HTMLInputElement>('[data-ref="reponame"]');
+    const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
     expect(repo?.value).toBe("owner/project");
     expect(repo?.readOnly).toBe(true);
-    expect(overlayShadow().textContent).toContain("keeps this repository with the project");
+    expect(overlayHost().textContent).toContain("keeps this repository with the project");
   });
 
   it("opens repository-first setup without Developer Mode instructions", () => {
@@ -546,13 +576,13 @@ describe("conversation repository setup", () => {
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
-    overlayShadow().querySelector<HTMLButtonElement>('[data-action="setup-open"]')?.click();
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="setup-open"]')?.click();
 
-    expect(overlayShadow().textContent).toContain("Choose the GitHub repository first");
-    expect(overlayShadow().textContent).toContain("create a private repository on GitHub");
-    expect(overlayShadow().innerHTML).toContain("https://github.com/new");
-    expect(overlayShadow().textContent).not.toContain("Developer mode");
-    expect(overlayShadow().textContent).not.toContain("Chat FreePT GitHub MCP");
+    expect(overlayHost().textContent).toContain("Choose the GitHub repository first");
+    expect(overlayHost().textContent).toContain("create a private repository on GitHub");
+    expect(overlayHost().innerHTML).toContain("https://github.com/new");
+    expect(overlayHost().textContent).not.toContain("Developer mode");
+    expect(overlayHost().textContent).not.toContain("Chat FreePT GitHub MCP");
   });
 });
 
@@ -562,12 +592,12 @@ describe("first-run and plan-aware setup", () => {
     await settle();
     expect(host().dataset["onboarding"]).toBe("tip");
     expect(host().dataset["highlighted"]).toBe("true");
-    expect(overlayShadow().querySelector(".cfpt-onboarding-toast")).toBeNull();
+    expect(overlayHost().querySelector(".cfpt-onboarding-toast")).toBeNull();
 
     launcherButton().click();
     expect(host().dataset["onboarding"]).toBe("setup");
     expect(host().dataset["highlighted"]).toBe("false");
-    expect(overlayShadow().textContent).toContain("Choose the GitHub repository first");
+    expect(overlayHost().textContent).toContain("Choose the GitHub repository first");
 
     await panel.acknowledgeSetup();
     expect(host().dataset["onboarding"]).toBe("done");
@@ -580,14 +610,14 @@ describe("first-run and plan-aware setup", () => {
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
-    overlayShadow().querySelector<HTMLButtonElement>('[data-action="setup-open"]')?.click();
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="setup-open"]')?.click();
 
-    expect(overlayShadow().textContent).toContain("One project · one repository");
-    expect(overlayShadow().textContent).toContain("automatic continuation into a new chat");
-    expect(overlayShadow().textContent).toContain("Needs input");
-    expect(overlayShadow().textContent).not.toContain("NEEDS_INPUT");
-    expect(overlayShadow().querySelector('[aria-modal="true"]')).toBeNull();
-    expect(overlayShadow().textContent).not.toContain("Follow along");
+    expect(overlayHost().textContent).toContain("One project · one repository");
+    expect(overlayHost().textContent).toContain("automatic continuation into a new chat");
+    expect(overlayHost().textContent).toContain("Needs input");
+    expect(overlayHost().textContent).not.toContain("NEEDS_INPUT");
+    expect(overlayHost().querySelector('[aria-modal="true"]')).toBeNull();
+    expect(overlayHost().textContent).not.toContain("Follow along");
   });
 
   it("does not re-show onboarding after setup completion", async () => {
@@ -635,7 +665,7 @@ describe("CI checkpoint metadata", () => {
       },
     };
     panel.render(state);
-    const checkpoint = () => overlayShadow().querySelector('[data-ref="checkpoint"]');
+    const checkpoint = () => overlayHost().querySelector('[data-ref="checkpoint"]');
     expect(checkpoint()?.textContent).toContain("CI (reported): Running");
     expect(checkpoint()?.querySelector("a")?.href).toBe(state.lastMarker.pr);
     panel.render({
@@ -658,7 +688,7 @@ describe("CI checkpoint metadata", () => {
         url: "https://github.com.evil.example/path",
       },
     });
-    const checkpoint = overlayShadow().querySelector('[data-ref="checkpoint"]');
+    const checkpoint = overlayHost().querySelector('[data-ref="checkpoint"]');
     expect(checkpoint?.querySelector("a")).toBeNull();
     expect(checkpoint?.textContent).toContain("github.com.evil.example");
   });
@@ -676,13 +706,13 @@ describe("compact composer workspace", () => {
     });
     panel.toggle(true);
 
-    expect(overlayShadow().querySelectorAll("details[open]")).toHaveLength(0);
-    expect(overlayShadow().querySelector('[data-section="queue"]')).not.toBeNull();
-    expect(overlayShadow().querySelector('[data-section="diagnostics"]')).not.toBeNull();
-    expect(overlayShadow().textContent).toContain("Continuous mode");
-    expect(overlayShadow().textContent).toContain("Message queue · 0");
-    expect(overlayShadow().querySelector('.cfpt-runbar [data-action="pause"]')).not.toBeNull();
-    expect(overlayShadow().querySelector('.cfpt-runbar [data-action="stop"]')).not.toBeNull();
+    expect(overlayHost().querySelectorAll("details[open]")).toHaveLength(0);
+    expect(overlayHost().querySelector('[data-section="queue"]')).not.toBeNull();
+    expect(overlayHost().querySelector('[data-section="diagnostics"]')).not.toBeNull();
+    expect(overlayHost().textContent).toContain("Continuous mode");
+    expect(overlayHost().textContent).toContain("Message queue · 0");
+    expect(overlayHost().querySelector('.cfpt-runbar [data-action="pause"]')).not.toBeNull();
+    expect(overlayHost().querySelector('.cfpt-runbar [data-action="stop"]')).not.toBeNull();
     expect(nativeForm().hasAttribute("data-cfpt-wide")).toBe(true);
     panel.dispose();
     expect(nativeForm().hasAttribute("data-cfpt-wide")).toBe(false);
@@ -700,10 +730,10 @@ describe("compact composer workspace", () => {
     panel.render(state);
     panel.toggle(true);
     const drawer = (): HTMLDetailsElement =>
-      overlayShadow().querySelector<HTMLDetailsElement>('[data-section="queue"]')!;
+      overlayHost().querySelector<HTMLDetailsElement>('[data-section="queue"]')!;
     drawer().open = true;
-    overlayShadow().querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
-    const input = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')!;
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
+    const input = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')!;
     input.value = "Keep this instruction";
     input.focus();
     input.setSelectionRange(4, 9);
@@ -711,16 +741,16 @@ describe("compact composer workspace", () => {
     panel.render({ ...state, status: "cooldown" });
 
     expect(drawer().open).toBe(true);
-    const restored = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
+    const restored = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
     expect(restored?.value).toBe("Keep this instruction");
     expect(restored?.selectionStart).toBe(4);
     expect(restored?.selectionEnd).toBe(9);
     expect(
-      overlayShadow().querySelector('[data-ref="queue-editor"]')?.classList.contains("cfpt-hidden"),
+      overlayHost().querySelector('[data-ref="queue-editor"]')?.classList.contains("cfpt-hidden"),
     ).toBe(false);
     panel.render({ ...state, conversationId: "conversation-2" });
     expect(drawer().open).toBe(false);
-    const reset = overlayShadow().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
+    const reset = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
     expect(reset?.value).toBe("");
   });
 

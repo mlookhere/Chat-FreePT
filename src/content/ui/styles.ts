@@ -20,7 +20,12 @@ form[data-cfpt-wide] [data-composer-input] {
   min-height: 0;
   min-width: 0;
 }
-form[data-cfpt-wide] #prompt-textarea {
+form[data-cfpt-wide]:has(+ #cfpt-overlay-root[data-expanded="true"]) [data-composer-body] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+form[data-cfpt-wide] #prompt-textarea,
+form[data-cfpt-wide] [data-composer-input] [role="textbox"] {
   min-height: 24px;
 }
 `;
@@ -142,6 +147,8 @@ export const PANEL_CSS = `
   min-width: 0;
   pointer-events: auto;
   background: var(--cfpt-surface);
+  border: 1px solid var(--cfpt-border);
+  border-top: 0;
   border-radius: 0 0 var(--cfpt-radius) var(--cfpt-radius);
   color: var(--cfpt-text);
 }
@@ -559,3 +566,6 @@ textarea:focus, input:focus, select:focus {
   .cfpt-spinner { animation: none; transition: none; }
 }
 `;
+
+// Native CSS scope keeps extension styles local without retargeting editable events.
+export const OVERLAY_CSS = `@scope (#cfpt-overlay-root) { ${PANEL_CSS.replaceAll(":host", ":scope")} }`;

@@ -5,7 +5,7 @@ import type { DiagnosticsStatus } from "../diagnostics";
 import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
 import { NativeComposerHost } from "./native-composer";
-import { PANEL_CSS } from "./styles";
+import { OVERLAY_CSS, PANEL_CSS } from "./styles";
 import {
   airplaneSvg,
   launcherState,
@@ -47,7 +47,7 @@ export class Panel {
   private readonly launcherShadow: ShadowRoot;
   private readonly launcher: HTMLButtonElement;
   private readonly overlayHost: HTMLDivElement;
-  private readonly shadow: ShadowRoot;
+  private readonly overlayStyle = document.createElement("style");
   private readonly takeoverBackdropEl: HTMLDivElement;
   private readonly panelEl: HTMLDivElement;
   private readonly setupBackdropEl: HTMLDivElement;
@@ -71,7 +71,8 @@ export class Panel {
 
     const overlay = this.createOverlay();
     this.overlayHost = overlay.host;
-    this.shadow = overlay.shadow;
+    this.overlayStyle.textContent = OVERLAY_CSS;
+    document.head.appendChild(this.overlayStyle);
     this.takeoverBackdropEl = overlay.backdrop;
     this.panelEl = overlay.panel;
     this.setupBackdropEl = overlay.setup;
@@ -146,7 +147,7 @@ export class Panel {
       const field = this.panelEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(
         `[data-ref="${ref}"]`,
       );
-      if (!field || field === this.shadow.activeElement || field.value === value) continue;
+      if (!field || field === document.activeElement || field.value === value) continue;
       field.value = value;
     }
   }
@@ -162,7 +163,7 @@ export class Panel {
     const reply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
     const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
     const queueOpen = queueEditor !== null && !queueEditor.classList.contains("cfpt-hidden");
-    const active = this.shadow.activeElement;
+    const active = document.activeElement;
 
     this.panelEl.innerHTML = renderPanelBody(state, passive);
     if (!sameConversation) return;
@@ -181,6 +182,7 @@ export class Panel {
 
   private restoreFieldFocus(active: Element | null): void {
     if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)) return;
+    if (active.isConnected && !this.overlayHost.contains(active)) return;
     const ref = active.dataset["ref"];
     if (!ref) return;
     const field = Array.from(
@@ -198,6 +200,7 @@ export class Panel {
     this.nativeComposer.dispose();
     this.host.remove();
     this.overlayHost.remove();
+    this.overlayStyle.remove();
   }
 
   async acknowledgeSetup(): Promise<void> {
@@ -260,7 +263,6 @@ export class Panel {
 
   private createOverlay(): {
     host: HTMLDivElement;
-    shadow: ShadowRoot;
     backdrop: HTMLDivElement;
     panel: HTMLDivElement;
     setup: HTMLDivElement;
@@ -269,8 +271,7 @@ export class Panel {
     host.id = "cfpt-overlay-root";
     host.dataset["cfptHost"] = "overlay";
     host.dataset["expanded"] = "false";
-    const shadow = host.attachShadow({ mode: "closed" });
-    appendStyle(shadow);
+    // Keep editable controls in the light DOM so page-level shortcuts see the real input.
 
     const backdrop = document.createElement("div");
     backdrop.className = "cfpt-takeover-backdrop cfpt-hidden";
@@ -279,26 +280,26 @@ export class Panel {
     panel.setAttribute("role", "region");
     panel.setAttribute("aria-label", "Chat FreePT controls");
     backdrop.appendChild(panel);
-    shadow.appendChild(backdrop);
+    host.appendChild(backdrop);
 
     const setup = document.createElement("div");
     setup.className = "cfpt-setup-backdrop cfpt-hidden";
-    shadow.appendChild(setup);
-    return { host, shadow, backdrop, panel, setup };
+    host.appendChild(setup);
+    return { host, backdrop, panel, setup };
   }
 
   private bindEvents(): void {
-    this.shadow.addEventListener("click", (event) => {
+    this.overlayHost.addEventListener("click", (event) => {
       this.stopComposerPropagation(event);
       this.onClick(event);
     });
-    this.shadow.addEventListener("pointerdown", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("mousedown", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("focusin", (event) => {
+    this.overlayHost.addEventListener("pointerdown", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("mousedown", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("focusin", (event) => {
       this.stopComposerPropagation(event);
     });
-    this.shadow.addEventListener("beforeinput", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("input", (event) => {
+    this.overlayHost.addEventListener("beforeinput", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("input", (event) => {
       this.stopComposerPropagation(event);
       const field = event.target;
       if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
@@ -306,14 +307,14 @@ export class Panel {
       }
     });
     for (const type of ["copy", "cut", "paste"]) {
-      this.shadow.addEventListener(type, (event) => this.stopComposerPropagation(event));
+      this.overlayHost.addEventListener(type, (event) => this.stopComposerPropagation(event));
     }
     for (const type of ["compositionstart", "compositionupdate"]) {
-      this.shadow.addEventListener(type, (event) => this.stopComposerPropagation(event));
+      this.overlayHost.addEventListener(type, (event) => this.stopComposerPropagation(event));
     }
-    this.shadow.addEventListener("compositionend", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("keyup", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("keydown", (event) => {
+    this.overlayHost.addEventListener("compositionend", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("keyup", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("keydown", (event) => {
       this.stopComposerPropagation(event);
       this.onKeyDown(event);
     });
@@ -436,6 +437,10 @@ export class Panel {
 
     this.nativeComposer.mountOverlay();
     this.nativeComposer.syncTheme();
+    const attach = this.panelEl.querySelector<HTMLButtonElement>(
+      '[data-action="native-attachments"]',
+    );
+    if (attach) attach.disabled = !plus || plus.hasAttribute("disabled");
   }
 
   private onClick(event: Event): void {
@@ -481,6 +486,12 @@ export class Panel {
 
   private onSecondaryAction(target: HTMLElement): void {
     switch (target.dataset["action"]) {
+      case "native-editor":
+        (query("composer") as HTMLElement | null)?.focus();
+        break;
+      case "native-attachments":
+        queryGuideTarget("composerPlusButton")?.click();
+        break;
       case "showqueue":
         this.showQueueEditor();
         break;

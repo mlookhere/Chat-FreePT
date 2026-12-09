@@ -169,6 +169,8 @@ function toolbarHtml(state: RunState, passive: boolean, running: boolean): strin
         ${item ? `<span class="cfpt-chip">Item ${esc(item)}</span>` : ""}
       </div>
       ${running ? runningHtml(state) : ""}
+      <button class="cfpt-btn" type="button" data-action="native-editor">Write in chat</button>
+      <button class="cfpt-btn" type="button" data-action="native-attachments">Attachments &amp; tools</button>
       <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
     </div>
   `;
@@ -358,7 +360,7 @@ function queueControlsHtml(queue: string[], allowAdd: boolean): string {
     .join("");
   return `
     <div class="cfpt-field">
-      <p class="cfpt-note">Messages run in order before the next automatic continuation.</p>
+      <p class="cfpt-note">Messages run in order before the next automatic continuation. For attachments, use the native chat editor and Send.</p>
       ${items}
       ${allowAdd ? '<button class="cfpt-btn" type="button" data-action="showqueue">Add queued message</button>' : ""}
       ${queue.length > 0 ? '<button class="cfpt-btn" type="button" data-action="clearqueue">Clear all</button>' : ""}

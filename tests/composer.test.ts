@@ -27,6 +27,22 @@ describe("staged composer recovery", () => {
     expect(el.textContent).toBe("Continue the current task.");
   });
 
+  it("does not steal focus from an editable FreePT field", async () => {
+    const editor = mountComposer("");
+    const controls = document.createElement("div");
+    controls.id = "cfpt-overlay-root";
+    const input = document.createElement("input");
+    controls.append(input);
+    document.body.append(controls);
+    input.focus();
+    expect(await insertPrompt("continue")).toEqual({
+      ok: false,
+      error: "finish editing the FreePT field",
+    });
+    expect(document.activeElement).toBe(input);
+    expect(editor.textContent).toBe("");
+  });
+
   it("preserves an unrelated draft of equal length", async () => {
     const el = mountComposer("user draft");
     expect(await insertPrompt("other text")).toEqual({

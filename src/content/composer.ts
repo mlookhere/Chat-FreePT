@@ -138,6 +138,14 @@ const STRATEGIES: [string, (el: HTMLElement, text: string) => boolean][] = [
   ["dom", domInsert],
 ];
 
+function extensionFieldFocused(): boolean {
+  const active = document.activeElement;
+  return (
+    (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
+    active.closest("#cfpt-overlay-root") !== null
+  );
+}
+
 export async function insertPrompt(
   text: string,
   isCancelled: () => boolean = NEVER_CANCEL,
@@ -152,6 +160,7 @@ export async function insertPrompt(
   }
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
 
+  if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
   if (composerMatchesPrompt(text)) return { ok: true, strategy: "staged" };
   if (!composerIsEmpty()) return { ok: false, error: "the composer has your draft in it" };
 
@@ -178,9 +187,11 @@ async function attemptInsertion(
   isCancelled: () => boolean,
 ): Promise<InsertResult | null> {
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
+  if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
   focusComposer(el);
   await nextFrame();
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
+  if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
   if (query("composer") !== el || !composerIsEmpty()) {
     return { ok: false, error: "composer changed before insertion" };
   }
@@ -276,6 +287,7 @@ export async function clickSend(
       return { ok: false, error: "staged prompt changed; draft preserved" };
     }
     if (isStreaming()) return { ok: false, error: "generation already in progress" };
+    if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
 
     submitNativeButton(btn);
     const confirmed = await waitFor(
@@ -290,6 +302,7 @@ export async function clickSend(
       return { ok: false, error: "send not confirmed; composer changed" };
     }
     log.warn("send click did not take; escaping popovers and retrying once");
+    if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     (query("composer") as HTMLElement | null)?.focus();
   }
