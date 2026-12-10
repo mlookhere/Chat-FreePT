@@ -155,6 +155,7 @@ export class RunController {
 
   dispatch(event: MachineEvent): void {
     if (this.disposed) return;
+    if (event.type === "USER_RESOLVE_QUEUE" && this.watcher.isStreaming()) return;
     let effectiveEvent: MachineEvent = event;
     if (event.type === "USER_RESUME") effectiveEvent = this.prepareResume(event);
     const previous = this.state;
@@ -749,8 +750,10 @@ export class RunController {
 
   private armExpectedReply(kind: PromptKind): void {
     const baselineAssistantKey = lastAssistantMessage()?.key;
-    const baselineUserKey =
-      kind === "queued_user_text" ? lastBoundUserMessage(this.state.conversationId)?.key : undefined;
+    let baselineUserKey: string | undefined;
+    if (kind === "queued_user_text") {
+      baselineUserKey = lastBoundUserMessage(this.state.conversationId)?.key;
+    }
     this.dispatch({ type: "REPLY_EXPECTED", baselineAssistantKey, baselineUserKey });
   }
 

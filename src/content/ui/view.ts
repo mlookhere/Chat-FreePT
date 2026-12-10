@@ -1,4 +1,4 @@
-import { queuedMessages } from "../../common/state-machine";
+import { canResolvePendingQueue, queuedMessages } from "../../common/state-machine";
 import type { RunState } from "../../common/types";
 import type { DiagnosticsStatus } from "../diagnostics";
 import { healthCheck } from "../selectors";
@@ -282,13 +282,20 @@ function automationControlsHtml(state: RunState): string {
   const pending = state.pendingQueuedUserText;
   if (!canQueueNext(state) && queue.length === 0 && !pending) return "";
   const delivery = pending
-    ? `<p class="cfpt-note"><strong>Delivery pending:</strong> ${esc(pending)}</p>`
+    ? `<p class="cfpt-note"><strong>Delivery pending:</strong> ${esc(pending)}</p>${queueResolutionHtml(state)}`
     : "";
   return detailHtml(
     "queue",
     `Message queue · ${queue.length + Number(Boolean(pending))}`,
     delivery + queueControlsHtml(queue, canQueueNext(state)),
   );
+}
+
+function queueResolutionHtml(state: RunState): string {
+  if (!canResolvePendingQueue(state)) return "";
+  return `<p class="cfpt-note">Check the chat before choosing whether this message was delivered.</p>
+    <button class="cfpt-btn" type="button" data-action="queue-delivered">Already sent</button>
+    <button class="cfpt-btn" type="button" data-action="queue-retry">Return to queue</button>`;
 }
 
 function checkpointLink(value: string): string {

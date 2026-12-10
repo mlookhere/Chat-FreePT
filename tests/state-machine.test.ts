@@ -696,6 +696,36 @@ describe("queued delivery reservation", () => {
     expect(confirmed.queuedUserTexts).toEqual(["second"]);
   });
 
+  it("requires explicit resolution and restores FIFO order without sending", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const failed = reduce(sending, { type: "SEND_FAIL", detail: "unconfirmed" }, settings).state;
+    expect(reduce(failed, { type: "USER_RESUME" }, settings).state).toBe(failed);
+    const result = reduce(failed, { type: "USER_RESOLVE_QUEUE", delivered: false }, settings);
+    expect(result.state.queuedUserTexts).toEqual(["first", "second"]);
+    expect(result.state.pendingQueuedUserText).toBeUndefined();
+    expect(result.state.status).toBe("paused");
+    expect(result.effects).toEqual([]);
+  });
+
+  it("allows explicit acknowledgment without sending or dropping later messages", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const event = { type: "USER_RESOLVE_QUEUE" as const, delivered: true };
+    expect(reduce(sending, event, settings).state).toBe(sending);
+    const paused = reduce(sending, { type: "USER_PAUSE" }, settings).state;
+    const result = reduce(paused, event, settings);
+    expect(result.state.queuedUserTexts).toEqual(["second"]);
+    expect(result.state.pendingQueuedUserText).toBeUndefined();
+    expect(result.effects).toEqual([]);
+  });
+
+  it("blocks a missing-marker nudge while a queue reservation remains", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const result = reduce(sending, { type: "REPLY_COMPLETE", marker: null, text: "" }, settings);
+    expect(result.state.status).toBe("error");
+    expect(result.state.pendingQueuedUserText).toBe("first");
+    expect(result.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
+  });
+
   it("does not dispatch another message while delivery is uncertain", () => {
     const state = { ...reserved(), status: "cooldown" as const };
     const result = reduce(state, { type: "COOLDOWN_ELAPSED" }, settings);

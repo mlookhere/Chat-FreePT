@@ -105,6 +105,22 @@ describe("panel Ultra Code queue and checkpoint", () => {
     expect(onEvent).toHaveBeenCalledWith({ type: "USER_CLEAR_QUEUE" });
   });
 
+  it("exposes delivery resolution only for an inactive reservation", () => {
+    const { panel: current, onEvent } = makePanel();
+    const state = {
+      ...newRunState("c1", 1),
+      phase: "developing" as const,
+      pendingQueuedUserText: "Check delivery",
+    };
+    current.render({ ...state, status: "sending" });
+    expect(controls.querySelector('[data-action="queue-retry"]')).toBeNull();
+    current.render({ ...state, status: "error" });
+    controls.querySelector<HTMLButtonElement>('[data-action="queue-delivered"]')?.click();
+    expect(onEvent).toHaveBeenCalledWith({ type: "USER_RESOLVE_QUEUE", delivered: true });
+    controls.querySelector<HTMLButtonElement>('[data-action="queue-retry"]')?.click();
+    expect(onEvent).toHaveBeenCalledWith({ type: "USER_RESOLVE_QUEUE", delivered: false });
+  });
+
   it("shows the durable Ultra Code checkpoint", () => {
     const { panel: current } = makePanel();
     current.render({

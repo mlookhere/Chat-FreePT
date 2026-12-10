@@ -23,6 +23,7 @@ export type MachineEvent =
   | { type: "USER_REMOVE_QUEUE"; index: number }
   | { type: "USER_MOVE_QUEUE"; index: number; direction: -1 | 1 }
   | { type: "USER_CLEAR_QUEUE" }
+  | { type: "USER_RESOLVE_QUEUE"; delivered: boolean }
   | { type: "INSERT_OK" }
   | { type: "INSERT_FAIL"; detail: string }
   | { type: "SEND_OK" }
@@ -94,7 +95,8 @@ type UserEvent = Extract<
       | "USER_QUEUE_NEXT"
       | "USER_REMOVE_QUEUE"
       | "USER_MOVE_QUEUE"
-      | "USER_CLEAR_QUEUE";
+      | "USER_CLEAR_QUEUE"
+      | "USER_RESOLVE_QUEUE";
   }
 >;
 type StartEvent = Extract<UserEvent, { type: "USER_START" }>;
@@ -155,6 +157,7 @@ const USER_EVENTS = new Set<MachineEvent["type"]>([
   "USER_REMOVE_QUEUE",
   "USER_MOVE_QUEUE",
   "USER_CLEAR_QUEUE",
+  "USER_RESOLVE_QUEUE",
 ]);
 const SEND_EVENTS = new Set<MachineEvent["type"]>([
   "INSERT_OK",
@@ -333,6 +336,8 @@ function reduceUserEvent(ctx: ReduceContext, event: UserEvent): boolean {
       return moveQueuedMessage(ctx, event);
     case "USER_CLEAR_QUEUE":
       return clearQueuedMessages(ctx);
+    case "USER_RESOLVE_QUEUE":
+      return resolvePendingQueue(ctx, event.delivered);
   }
 }
 
@@ -432,6 +437,7 @@ function resumeRun(
   if (state.status !== "paused" && state.status !== "error" && state.status !== "awaiting_user") {
     return false;
   }
+  if (state.pendingQueuedUserText) return false;
   if (event.resumeMode === "wait" && state.status === "awaiting_user") {
     state.pauseReason = "No new reply detected. Send your answer in chat, then resume.";
     note(ctx, "info", state.pauseReason);
@@ -450,7 +456,11 @@ function resumeRun(
     return true;
   }
 
-  if (state.lastLifecycleSignal === "checkpoint-restored" && isContinuablePhase(state)) {
+  if (
+    (state.lastLifecycleSignal === "checkpoint-restored" ||
+      state.lastLifecycleSignal === "queue-delivery-resolved") &&
+    isContinuablePhase(state)
+  ) {
     state.lastLifecycleSignal = "checkpoint-resumed";
     handleContinue(ctx);
     return true;
@@ -496,6 +506,7 @@ function newProject(ctx: ReduceContext): boolean {
 
 function sendUserReply(ctx: ReduceContext, event: UserReplyEvent): boolean {
   const state = ctx.state;
+  if (state.pendingQueuedUserText) return false;
   if (state.status !== "awaiting_user" && state.status !== "paused" && state.status !== "error") {
     return false;
   }
@@ -588,6 +599,24 @@ function restorePendingQueue(state: RunState): void {
 function clearPendingQueue(state: RunState): void {
   delete state.pendingQueuedUserText;
   delete state.pendingQueueBaselineUserKey;
+}
+
+export function canResolvePendingQueue(state: RunState): boolean {
+  return Boolean(
+    state.pendingQueuedUserText && (state.status === "paused" || state.status === "error"),
+  );
+}
+
+function resolvePendingQueue(ctx: ReduceContext, delivered: boolean): boolean {
+  if (!canResolvePendingQueue(ctx.state)) return false;
+  if (delivered) clearPendingQueue(ctx.state);
+  else restorePendingQueue(ctx.state);
+  ctx.state.status = "paused";
+  ctx.state.lastLifecycleSignal = "queue-delivery-resolved";
+  ctx.state.pauseReason = "Queue delivery resolved. Resume when ready.";
+  delete ctx.state.errorCode;
+  note(ctx, "info", delivered ? "Delivery confirmed by you" : "Message returned to queue by you");
+  return true;
 }
 
 function confirmSend(ctx: ReduceContext): boolean {
@@ -918,6 +947,10 @@ function handlePageSignal(ctx: ReduceContext, signal: PageSignal): void {
         return;
       }
       if (ctx.state.status === "inserting") restorePendingQueue(ctx.state);
+      if (ctx.state.pendingQueuedUserText) {
+        fail(ctx, "send-failed", "Resolve pending queue delivery before continuing in a new chat.");
+        return;
+      }
       ctx.state.status = "paused";
       ctx.state.handoffStarted = true;
       ctx.state.pauseReason = "Conversation full — continuing automatically in a new chat.";
@@ -929,6 +962,10 @@ function handlePageSignal(ctx: ReduceContext, signal: PageSignal): void {
 
 function handleReply(ctx: ReduceContext, marker: Marker | null, text: string): void {
   const state = ctx.state;
+  if (state.pendingQueuedUserText) {
+    fail(ctx, "send-failed", "Queued message delivery is unconfirmed; review the message queue.");
+    return;
+  }
   if (!marker) {
     if (state.phase !== "planning" && state.phase !== "developing") {
       state.status = "awaiting_user";

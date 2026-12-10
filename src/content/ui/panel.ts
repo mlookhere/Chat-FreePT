@@ -529,6 +529,13 @@ export class Panel {
       case "clearqueue":
         this.hooks.onEvent({ type: "USER_CLEAR_QUEUE" });
         break;
+      case "queue-delivered":
+      case "queue-retry":
+        this.hooks.onEvent({
+          type: "USER_RESOLVE_QUEUE",
+          delivered: target.dataset["action"] === "queue-delivered",
+        });
+        break;
       case "setup-open":
         this.showSetupPanel();
         break;
