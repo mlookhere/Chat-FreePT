@@ -153,7 +153,11 @@ export class Panel {
 
   private syncProjectFields(state: RunState): void {
     const field = this.panelEl.querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    if (field && field !== document.activeElement && field.value !== (state.repo ?? state.repoName)) {
+    if (
+      field &&
+      field !== document.activeElement &&
+      field.value !== (state.repo ?? state.repoName)
+    ) {
       field.value = state.repo ?? state.repoName;
     }
   }

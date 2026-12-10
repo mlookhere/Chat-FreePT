@@ -752,10 +752,17 @@ export class RunController {
 
   private releasePlanDraft(kind: PromptKind, draft?: NativeDraft): boolean {
     if (!draft) return true;
-    if (kind === "plan" && draft.text.trim() === this.state.idea.trim() && clearNativeDraft(draft)) {
+    if (
+      kind === "plan" &&
+      draft.text.trim() === this.state.idea.trim() &&
+      clearNativeDraft(draft)
+    ) {
       return true;
     }
-    this.dispatch({ type: "INSERT_FAIL", detail: "chat draft changed; saved project brief retained" });
+    this.dispatch({
+      type: "INSERT_FAIL",
+      detail: "chat draft changed; saved project brief retained",
+    });
     return false;
   }
 
