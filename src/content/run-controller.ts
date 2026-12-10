@@ -54,6 +54,7 @@ export class RunController {
   private networkSettleTimer: ReturnType<typeof setTimeout> | undefined;
   private reloadRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
   private networkCompletedCurrentTurn = false;
+  private networkRequestId: string | undefined;
   private readonly unsubscribeChatState: () => void;
   private lastSignal: string | null = null;
   private observedAssistantKey: string | undefined;
@@ -93,7 +94,7 @@ export class RunController {
       {
         onStart: () => {
           this.onDiagnosticEvent({ kind: "watcher", detail: { event: "start" } });
-          if (this.isNewNativeUserTurn()) {
+          if (this.isNewNativeUserTurn() || this.isInsertionOvertaken()) {
             this.onGenerationStart();
           } else if (this.isReplyInProgress()) {
             this.dispatch({ type: "STREAM_STARTED" });
@@ -271,8 +272,10 @@ export class RunController {
       },
     });
 
+    if (this.isObsoleteNetworkEvent(event)) return;
     switch (event.event) {
       case "generation-start":
+        this.networkRequestId = event.requestId;
         this.onGenerationStart();
         return;
       case "generation-interrupted":
@@ -290,6 +293,18 @@ export class RunController {
         this.onGenerationAborted(event);
         return;
     }
+  }
+
+  private isObsoleteNetworkEvent(event: ChatStateEvent): boolean {
+    if (event.event !== "generation-complete" && event.event !== "generation-aborted") {
+      return false;
+    }
+    if (!event.requestId || !this.networkRequestId) return false;
+    return event.requestId !== this.networkRequestId || this.networkCompletedCurrentTurn;
+  }
+
+  private isInsertionOvertaken(): boolean {
+    return this.state.status === "inserting" && this.watcher.isStreaming();
   }
 
   private isReplyInProgress(): boolean {
@@ -310,6 +325,10 @@ export class RunController {
     this.clearReloadRecoveryTimer();
     this.networkCompletedCurrentTurn = false;
     const status = this.state.status;
+    if (status === "inserting") {
+      this.dispatch({ type: "USER_PAUSE" });
+      return;
+    }
     if (
       this.isReplyInProgress() ||
       status === "cooldown" ||
@@ -522,6 +541,10 @@ export class RunController {
   private reconcileLiveState(now: number): void {
     this.reconcileQueueDelivery();
     this.reportLiveState();
+    if (this.isInsertionOvertaken() || this.isNewNativeUserTurn()) {
+      this.onGenerationStart();
+      return;
+    }
     if (this.state.status === "cooldown") {
       this.repairCooldown();
       return;
@@ -532,8 +555,7 @@ export class RunController {
     }
     if (this.watcher.isStreaming()) {
       this.resetObservedAssistant();
-      if (this.isNewNativeUserTurn()) this.onGenerationStart();
-      else if (this.isReplyInProgress()) this.dispatch({ type: "STREAM_STARTED" });
+      if (this.isReplyInProgress()) this.dispatch({ type: "STREAM_STARTED" });
       return;
     }
     const message = lastMessageRole() === "assistant" ? lastAssistantMessage() : null;
@@ -729,7 +751,7 @@ export class RunController {
   private async insertAndSend(kind: PromptKind, text?: string, draft?: NativeDraft): Promise<void> {
     const epoch = this.submissionEpoch;
     const saved = await this.persistQueue;
-    if (this.insertionCancelled() || epoch !== this.submissionEpoch) return;
+    if (this.insertionCancelled(epoch)) return;
     if (!saved) {
       this.dispatch({ type: "INSERT_FAIL", detail: "project state was not saved; nothing sent" });
       return;
@@ -746,15 +768,14 @@ export class RunController {
     epoch: number,
   ): Promise<void> {
     if (this.detectMaxLength()) return;
-    if (!(await this.composerAvailable())) return;
-    if (this.detectMaxLength()) return;
-    if (this.insertionCancelled() || epoch !== this.submissionEpoch) return;
+    if (!(await this.composerAvailable(epoch))) return;
+    if (this.insertionCancelled(epoch) || this.detectMaxLength()) return;
     if (!this.releasePlanDraft(kind, draft)) return;
     const prompt = this.buildPrompt(kind, text);
-    if (!(await this.composerDraftSafe(kind, prompt))) return;
-    if (this.insertionCancelled()) return;
+    if (!(await this.composerDraftSafe(kind, prompt, epoch))) return;
+    if (this.insertionCancelled(epoch)) return;
 
-    const cancelled = (): boolean => this.insertionCancelled() || epoch !== this.submissionEpoch;
+    const cancelled = (): boolean => this.insertionCancelled(epoch);
     const inserted = await insertPrompt(prompt, cancelled);
     if (cancelled()) return;
     if (!inserted.ok) {
@@ -783,9 +804,9 @@ export class RunController {
     return false;
   }
 
-  private async composerAvailable(): Promise<boolean> {
+  private async composerAvailable(epoch: number): Promise<boolean> {
     const health = await this.waitForComposerRestore();
-    if (this.disposed) return false;
+    if (this.insertionCancelled(epoch)) return false;
     if (health.missing.length === 0) return true;
 
     this.dispatch({
@@ -795,16 +816,16 @@ export class RunController {
     return false;
   }
 
-  private insertionCancelled(): boolean {
-    return this.disposed || this.state.status !== "inserting";
+  private insertionCancelled(epoch: number): boolean {
+    return this.disposed || epoch !== this.submissionEpoch || this.state.status !== "inserting";
   }
 
-  private async composerDraftSafe(kind: PromptKind, prompt: string): Promise<boolean> {
+  private async composerDraftSafe(kind: PromptKind, prompt: string, epoch: number): Promise<boolean> {
     const delayed = kind !== "plan" && kind !== "develop" && kind !== "user_text";
     if (!delayed) return true;
 
     for (let retry = 0; retry <= COMPOSER_BUSY_RETRIES; retry += 1) {
-      if (this.insertionCancelled()) return false;
+      if (this.insertionCancelled(epoch)) return false;
       if (composerIsEmpty() || composerMatchesPrompt(prompt)) return true;
       if (retry === COMPOSER_BUSY_RETRIES) {
         this.dispatch({ type: "INSERT_FAIL", detail: "the composer has your draft in it" });

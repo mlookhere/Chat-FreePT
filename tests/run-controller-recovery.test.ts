@@ -154,7 +154,75 @@ describe("RunController cancellation and draft protection", () => {
   });
 });
 
+describe("RunController concurrent native generation", () => {
+  it("preserves the initial plan when a native send overtakes insertion", async () => {
+    let finishInsert!: (result: { ok: boolean }) => void;
+    mocks.insertPrompt.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishInsert = resolve;
+        }),
+    );
+    const controller = makeController();
+    controller.dispatch({
+      type: "USER_START",
+      idea: "retain this project",
+      repoMode: "existing",
+      repoName: "owner/project",
+    });
+    await flushAsync();
+    emitChatState({ version: 1, event: "generation-start", requestId: "manual" });
+    finishInsert({ ok: true });
+    await flushAsync();
+
+    expect(controller.state.status).toBe("paused");
+    expect(controller.state.initialPlanPending).toBe(true);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("restores a reserved queue entry when native generation starts during insertion", async () => {
+    vi.useFakeTimers();
+    mocks.composerIsEmpty.mockReturnValue(false);
+    const controller = makeController(streamingState());
+    controller.dispatch({ type: "USER_QUEUE_NEXT", text: "preserve queued task" });
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: Continue");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.state.pendingQueuedUserText).toBe("preserve queued task");
+
+    watcher().streaming = true;
+    controller.reconcile();
+    expect(controller.state.status).toBe("paused");
+    expect(controller.state.queuedUserTexts).toEqual(["preserve queued task"]);
+    expect(controller.state.pendingQueuedUserText).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});
+
 describe("RunController network lifecycle", () => {
+  it("ignores completion and abort events from a superseded network request", () => {
+    const controller = makeController(streamingState());
+    emitChatState({ version: 1, event: "generation-start", requestId: "older" });
+    emitChatState({ version: 1, event: "generation-start", requestId: "current" });
+    emitChatState({ version: 1, event: "generation-complete", requestId: "older" });
+    emitChatState({ version: 1, event: "generation-aborted", requestId: "older" });
+    expect(controller.state.status).toBe("streaming");
+    expect(controller.state.nudges).toBe(0);
+
+    emitChatState({
+      version: 1,
+      event: "generation-complete",
+      requestId: "current",
+      marker: { status: "CONTINUE", version: 1, text: "CHATFREEPT_STATUS: Continue" },
+    });
+    expect(controller.state.status).toBe("cooldown");
+    expect(controller.state.lastProcessedAssistantKey).toBe("network:current");
+    controller.dispose();
+  });
+
   it("uses network completion with a marker even when transcript selectors see nothing", () => {
     vi.useFakeTimers();
     vi.setSystemTime(35_000);
