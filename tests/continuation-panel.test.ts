@@ -72,6 +72,52 @@ describe("panel continuation controls", () => {
   });
 });
 
+describe("panel durable queue acceptance", () => {
+  function queueDraft(onEvent: ReturnType<typeof vi.fn>): HTMLTextAreaElement {
+    const { panel: current } = makePanel(onEvent);
+    current.render({ ...newRunState("c1", 1), phase: "developing", status: "streaming" });
+    controls.querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
+    const input = controls.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')!;
+    input.value = "retain this draft";
+    return input;
+  }
+
+  it("keeps the draft until durable acceptance and prevents duplicate saves", async () => {
+    let resolveSave!: (saved: boolean) => void;
+    const onEvent = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const input = queueDraft(onEvent);
+    const button = controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')!;
+    button.click();
+    button.click();
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("retain this draft");
+    resolveSave(true);
+    await Promise.resolve();
+    expect(input.value).toBe("");
+  });
+
+  it("preserves the draft if storage does not confirm acceptance", async () => {
+    const input = queueDraft(vi.fn().mockResolvedValue(false));
+    controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
+    await Promise.resolve();
+    expect(input.value).toBe("retain this draft");
+    expect(controls.textContent).toContain("Save not confirmed");
+  });
+
+  it("preserves newer edits while a save is pending", async () => {
+    const input = queueDraft(vi.fn().mockResolvedValue(true));
+    controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
+    input.value = "a newer draft";
+    await Promise.resolve();
+    expect(input.value).toBe("a newer draft");
+  });
+});
+
 describe("panel Ultra Code queue and checkpoint", () => {
   it("renders ordered queue controls and dispatches reorder/remove/clear", () => {
     const { panel: current, onEvent } = makePanel();

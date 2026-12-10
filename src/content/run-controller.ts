@@ -154,7 +154,7 @@ export class RunController {
     return this.persistQueue;
   }
 
-  dispatch(event: MachineEvent): void {
+  dispatch(event: MachineEvent): Promise<boolean> | undefined {
     if (this.disposed) return;
     if (event.type === "USER_RESOLVE_QUEUE" && this.watcher.isStreaming()) return;
     if (event.type === "REPLY_COMPLETE") this.reconcileQueueDelivery();
@@ -182,9 +182,10 @@ export class RunController {
     if (previous.status === "cooldown" && state.status !== "cooldown") {
       this.clearCooldownTimer();
     }
-    void this.persistState(state);
+    const persisted = this.persistState(state);
     this.onChange(state);
     for (const effect of effects) void this.execute(effect);
+    return persisted;
   }
 
   private prepareResume(event: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
@@ -759,7 +760,11 @@ export class RunController {
     if (kind === "queued_user_text") {
       baselineUserKey = lastBoundUserMessage(this.state.conversationId)?.key;
     }
-    this.dispatch({ type: "REPLY_EXPECTED", baselineAssistantKey, baselineUserKey });
+    this.dispatch({
+      type: "REPLY_EXPECTED",
+      ...(baselineAssistantKey ? { baselineAssistantKey } : {}),
+      ...(baselineUserKey ? { baselineUserKey } : {}),
+    });
   }
 
   private async readyToSubmit(): Promise<boolean> {

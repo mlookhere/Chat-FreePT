@@ -17,7 +17,7 @@ import {
 } from "./view";
 
 export interface PanelHooks {
-  onEvent: (event: MachineEvent) => void;
+  onEvent: (event: MachineEvent) => Promise<boolean> | void;
   getHandoffPrompt: () => string;
   getDiagnosticsStatus?: () => DiagnosticsStatus;
   onDiagnosticsStart?: () => void;
@@ -57,6 +57,7 @@ export class Panel {
   private lastViewKey = "";
   private lastConversationId = "";
   private stopArmed = false;
+  private queueSavePending = false;
   private mountQueued = false;
   private disposed = false;
   private onboarding = { ...DEFAULT_ONBOARDING };
@@ -504,7 +505,7 @@ export class Panel {
         this.hideQueueEditor();
         break;
       case "savequeue":
-        this.saveQueuedMessage();
+        void this.saveQueuedMessage();
         break;
       case "queue-up":
         this.hooks.onEvent({
@@ -585,13 +586,42 @@ export class Panel {
     editor?.classList.add("cfpt-hidden");
   }
 
-  private saveQueuedMessage(): void {
-    const input = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    const text = input?.value.trim() ?? "";
+  private async saveQueuedMessage(): Promise<void> {
+    if (this.queueSavePending) return;
+    const draft = this.refValue("queue-next");
+    const text = draft.trim();
     if (!text) return;
-    if (input) input.value = "";
+    const conversationId = this.lastConversationId;
+    this.queueSavePending = true;
+    this.setQueueSaveStatus("Saving…");
+    try {
+      const saved = await this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text });
+      if (this.disposed || conversationId !== this.lastConversationId) return;
+      this.finishQueueSave(saved === true, draft);
+    } catch {
+      if (!this.disposed && conversationId === this.lastConversationId) {
+        this.finishQueueSave(false, draft);
+      }
+    } finally {
+      this.queueSavePending = false;
+    }
+  }
+
+  private finishQueueSave(saved: boolean, draft: string): void {
+    if (!saved) {
+      this.setQueueSaveStatus("Save not confirmed. Check the queue before trying again.");
+      return;
+    }
+    this.setQueueSaveStatus("");
+    const input = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
+    if (input?.value !== draft) return;
+    input.value = "";
     this.hideQueueEditor();
-    this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text });
+  }
+
+  private setQueueSaveStatus(message: string): void {
+    const status = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-save-status"]');
+    if (status) status.textContent = message;
   }
 
   private stopRun(target: HTMLElement): void {

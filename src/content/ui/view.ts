@@ -381,6 +381,7 @@ function queueControlsHtml(queue: string[], allowAdd: boolean): string {
         <textarea data-ref="queue-next" rows="2" placeholder="Send this at the next safe turn boundary…"></textarea>
         <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="savequeue">Add to queue</button>
         <button class="cfpt-btn" type="button" data-action="hidequeue">Cancel</button>
+        <p class="cfpt-note" data-ref="queue-save-status" role="status"></p>
       </div>
     </div>`;
 }

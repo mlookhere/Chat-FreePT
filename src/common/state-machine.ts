@@ -745,7 +745,7 @@ function completeReply(
     ctx.state.pendingQueueReply = {
       marker: event.marker,
       text: event.text,
-      assistantKey: event.assistantKey,
+      ...(event.assistantKey ? { assistantKey: event.assistantKey } : {}),
     };
     fail(ctx, "send-failed", "Queued message delivery is unconfirmed; review the message queue.");
     return true;

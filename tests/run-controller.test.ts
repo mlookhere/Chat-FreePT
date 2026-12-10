@@ -247,6 +247,24 @@ describe("RunController state persistence", () => {
   });
 });
 
+describe("RunController durable queue acceptance", () => {
+  it("reports the actual storage result for an accepted queue event", async () => {
+    const controller = makeController(streamingState());
+    expect(await controller.dispatch({ type: "USER_QUEUE_NEXT", text: "first" })).toBe(true);
+    mocks.saveRun.mockRejectedValueOnce(new Error("storage unavailable"));
+    expect(await controller.dispatch({ type: "USER_QUEUE_NEXT", text: "second" })).toBe(false);
+    expect(controller.state.queuedUserTexts).toEqual(["first", "second"]);
+    controller.dispose();
+  });
+
+  it("does not report acceptance for a rejected queue event", () => {
+    const controller = makeController();
+    expect(controller.dispatch({ type: "USER_QUEUE_NEXT", text: "not running" })).toBeUndefined();
+    expect(mocks.saveRun).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});
+
 describe("RunController persistence before sending", () => {
   it("waits for the project snapshot before writing into the native composer", async () => {
     let releaseSave!: () => void;
