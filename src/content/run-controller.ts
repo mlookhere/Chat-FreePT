@@ -83,7 +83,7 @@ export class RunController {
       {
         onStart: () => {
           this.onDiagnosticEvent({ kind: "watcher", detail: { event: "start" } });
-          if (this.state.status === "awaiting_user" || this.state.status === "cooldown") {
+          if (this.isNewNativeUserTurn()) {
             this.onGenerationStart();
           } else if (this.isReplyInProgress()) {
             this.dispatch({ type: "STREAM_STARTED" });
@@ -233,6 +233,15 @@ export class RunController {
 
   private isReplyInProgress(): boolean {
     return this.state.status === "sending" || this.state.status === "streaming";
+  }
+
+  private isNewNativeUserTurn(): boolean {
+    const status = this.state.status;
+    return (
+      (status === "awaiting_user" || status === "cooldown") &&
+      this.watcher.isStreaming() &&
+      lastMessageRole() === "user"
+    );
   }
 
   private onGenerationStart(): void {

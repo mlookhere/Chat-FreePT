@@ -1151,7 +1151,9 @@ describe("native reply lifecycle fallback", () => {
       status: "awaiting_user",
     });
 
-    mocks.watchers[0]?.callbacks.onStart();
+    mocks.lastMessageRole.mockReturnValue("user");
+    watcher().streaming = true;
+    watcher().callbacks.onStart();
 
     expect(controller.state.phase).toBe("developing");
     expect(controller.state.status).toBe("streaming");
