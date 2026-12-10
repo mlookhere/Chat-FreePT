@@ -22,6 +22,7 @@ import { StreamWatcher } from "./stream-watch";
 import {
   completedCheckpoint,
   lastAssistantMessage,
+  lastBoundUserMessage,
   lastMessageRole,
   lastUserMessageText,
   toolCallIndicatorVisible,
@@ -386,6 +387,7 @@ export class RunController {
 
   private checkRuntime(): void {
     if (this.disposed) return;
+    this.reconcileQueueDelivery();
     if (this.state.status === "idle") {
       this.restoreExistingCheckpoint();
       return;
@@ -463,7 +465,19 @@ export class RunController {
     this.dispatch({ type: "PAGE_SIGNAL", signal });
   }
 
+  private reconcileQueueDelivery(): void {
+    const state = this.state;
+    if (!state.pendingQueuedUserText || !state.pendingQueueBaselineUserKey) return;
+    if (state.status === "inserting" || !state.repo) return;
+    const user = lastBoundUserMessage(state.conversationId);
+    if (!user || user.key === state.pendingQueueBaselineUserKey) return;
+    const expected = buildUserReply(state.pendingQueuedUserText, state.repo);
+    if (user.text !== expected) return;
+    this.dispatch({ type: "QUEUE_DELIVERY_CONFIRMED" });
+  }
+
   private reconcileLiveState(now: number): void {
+    this.reconcileQueueDelivery();
     this.reportLiveState();
     if (this.state.status === "cooldown") {
       this.repairCooldown();
@@ -697,7 +711,7 @@ export class RunController {
     }
 
     this.dispatch({ type: "INSERT_OK" });
-    this.armExpectedReply();
+    this.armExpectedReply(kind);
     await this.sendInsertedPrompt(prompt);
   }
 
@@ -733,13 +747,11 @@ export class RunController {
     return false;
   }
 
-  private armExpectedReply(): void {
+  private armExpectedReply(kind: PromptKind): void {
     const baselineAssistantKey = lastAssistantMessage()?.key;
-    this.dispatch(
-      baselineAssistantKey
-        ? { type: "REPLY_EXPECTED", baselineAssistantKey }
-        : { type: "REPLY_EXPECTED" },
-    );
+    const baselineUserKey =
+      kind === "queued_user_text" ? lastBoundUserMessage(this.state.conversationId)?.key : undefined;
+    this.dispatch({ type: "REPLY_EXPECTED", baselineAssistantKey, baselineUserKey });
   }
 
   private async readyToSubmit(): Promise<boolean> {

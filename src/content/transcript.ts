@@ -48,6 +48,20 @@ export function lastUserMessageText(): string | null {
   return text || null;
 }
 
+/** Require an actual native turn identity in the selected conversation, not a text hash. */
+export function lastBoundUserMessage(conversationId: string): { key: string; text: string } | null {
+  const el = queryLast("userMessage");
+  if (!(el instanceof HTMLElement)) return null;
+  const transcript = el.closest("[data-chatgpt-conversation-selection-target]");
+  if (transcript?.getAttribute("data-chatgpt-conversation-selection-target") !== conversationId) {
+    return null;
+  }
+  const messageId = el.closest("[data-message-id]")?.getAttribute("data-message-id");
+  const turnId = el.closest("[data-turn-key]")?.getAttribute("data-turn-key");
+  const key = messageId ? `message:${messageId}` : turnId ? `turn:${turnId}` : null;
+  return key ? { key, text: (el.innerText ?? el.textContent ?? "").trim() } : null;
+}
+
 export function lastMessageRole(): "assistant" | "user" | null {
   const assistant = queryLast("assistantMessage") as HTMLElement | null;
   const user = queryLast("userMessage") as HTMLElement | null;

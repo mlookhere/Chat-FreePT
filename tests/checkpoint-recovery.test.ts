@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   completedCheckpoint,
   lastAssistantMessage,
+  lastBoundUserMessage,
   lastMessageRole,
 } from "../src/content/transcript";
 import { newRunState, reduce } from "../src/common/state-machine";
@@ -36,6 +37,16 @@ function fixture(): void {
 }
 
 afterEach(() => document.body.replaceChildren());
+
+describe("native user turn identity", () => {
+  it("requires the selected conversation and a stable turn key", () => {
+    fixture();
+    expect(lastBoundUserMessage("c1")).toEqual({ key: "turn:turn-1", text: "Continue" });
+    expect(lastBoundUserMessage("c2")).toBeNull();
+    document.querySelector("[data-turn-key]")?.removeAttribute("data-turn-key");
+    expect(lastBoundUserMessage("c1")).toBeNull();
+  });
+});
 
 describe("saved conversation recovery", () => {
   it("reads the terminal native code block with stable turn identity", () => {

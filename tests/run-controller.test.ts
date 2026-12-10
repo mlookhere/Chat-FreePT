@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   scanPageSignals: vi.fn(),
   completedCheckpoint: vi.fn(),
   lastAssistantMessage: vi.fn(),
+  lastBoundUserMessage: vi.fn(),
   lastUserMessageText: vi.fn(),
   lastMessageRole: vi.fn(),
   toolCallIndicatorVisible: vi.fn(),
@@ -79,6 +80,7 @@ vi.mock("../src/common/storage", () => ({
 vi.mock("../src/content/transcript", () => ({
   completedCheckpoint: mocks.completedCheckpoint,
   lastAssistantMessage: mocks.lastAssistantMessage,
+  lastBoundUserMessage: mocks.lastBoundUserMessage,
   lastMessageRole: mocks.lastMessageRole,
   lastUserMessageText: mocks.lastUserMessageText,
   toolCallIndicatorVisible: mocks.toolCallIndicatorVisible,
@@ -109,6 +111,7 @@ installChromeMock();
 const { RunController } = await import("../src/content/run-controller");
 const { newRunState, reduce } = await import("../src/common/state-machine");
 const { DEFAULT_SETTINGS } = await import("../src/common/types");
+const { buildUserReply } = await import("../src/common/prompts");
 
 type Controller = InstanceType<typeof RunController>;
 type Settings = typeof DEFAULT_SETTINGS;
@@ -189,6 +192,7 @@ beforeEach(() => {
   mocks.queryGuideTarget.mockReset().mockReturnValue(null);
   mocks.scanPageSignals.mockReset().mockReturnValue(null);
   mocks.lastAssistantMessage.mockReset().mockReturnValue(null);
+  mocks.lastBoundUserMessage.mockReset().mockReturnValue(null);
   mocks.lastUserMessageText.mockReset().mockReturnValue(null);
   mocks.lastMessageRole.mockReset().mockReturnValue(null);
   mocks.toolCallIndicatorVisible.mockReset().mockReturnValue(false);
@@ -400,6 +404,45 @@ describe("RunController queue reload recovery", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(mocks.clickSend).not.toHaveBeenCalled();
     expect(controller.state.pendingQueuedUserText).toBe("possibly delivered");
+    controller.dispose();
+  });
+});
+
+describe("RunController queue delivery identity", () => {
+  function uncertainDelivery(): Controller {
+    return makeController({
+      ...streamingState(),
+      status: "sending",
+      pendingQueuedUserText: "queued task",
+      pendingQueueBaselineUserKey: "turn:previous",
+    });
+  }
+
+  it("acknowledges exact queued text in a fresh native user turn", () => {
+    const controller = uncertainDelivery();
+    mocks.lastBoundUserMessage.mockReturnValue({
+      key: "turn:new",
+      text: buildUserReply("queued task", "owner/project"),
+    });
+    controller.reconcile();
+    expect(controller.state.pendingQueuedUserText).toBeUndefined();
+    expect(controller.state.pendingQueueBaselineUserKey).toBeUndefined();
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("does not acknowledge a prior identical turn or a different new message", () => {
+    const controller = uncertainDelivery();
+    mocks.lastBoundUserMessage.mockReturnValue({
+      key: "turn:previous",
+      text: buildUserReply("queued task", "owner/project"),
+    });
+    controller.reconcile();
+    expect(controller.state.pendingQueuedUserText).toBe("queued task");
+    mocks.lastBoundUserMessage.mockReturnValue({ key: "turn:new", text: "unrelated" });
+    controller.reconcile();
+    expect(controller.state.pendingQueuedUserText).toBe("queued task");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
     controller.dispose();
   });
 });

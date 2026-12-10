@@ -83,6 +83,8 @@ export interface RunState {
   queuedUserTexts?: string[];
   /** Reserved queue message retained until native send confirmation. */
   pendingQueuedUserText?: string;
+  /** Stable user turn preceding a reserved queue submission. */
+  pendingQueueBaselineUserKey?: string;
   /** Most recent human-authored project/reply/queued message for the integrated status surface. */
   lastUserText?: string;
   /** Last accepted ChatGPT lifecycle signal used by the durable checkpoint summary. */

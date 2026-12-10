@@ -27,7 +27,8 @@ export type MachineEvent =
   | { type: "INSERT_FAIL"; detail: string }
   | { type: "SEND_OK" }
   | { type: "SEND_FAIL"; detail: string }
-  | { type: "REPLY_EXPECTED"; baselineAssistantKey?: string }
+  | { type: "REPLY_EXPECTED"; baselineAssistantKey?: string; baselineUserKey?: string }
+  | { type: "QUEUE_DELIVERY_CONFIRMED" }
   | { type: "STREAM_STARTED" }
   | {
       type: "REPLY_COMPLETE";
@@ -103,7 +104,15 @@ type RemoveQueueEvent = Extract<UserEvent, { type: "USER_REMOVE_QUEUE" }>;
 type MoveQueueEvent = Extract<UserEvent, { type: "USER_MOVE_QUEUE" }>;
 type SendEvent = Extract<
   MachineEvent,
-  { type: "INSERT_OK" | "INSERT_FAIL" | "SEND_OK" | "SEND_FAIL" | "REPLY_EXPECTED" }
+  {
+    type:
+      | "INSERT_OK"
+      | "INSERT_FAIL"
+      | "SEND_OK"
+      | "SEND_FAIL"
+      | "REPLY_EXPECTED"
+      | "QUEUE_DELIVERY_CONFIRMED";
+  }
 >;
 type StreamEvent = Extract<
   MachineEvent,
@@ -153,6 +162,7 @@ const SEND_EVENTS = new Set<MachineEvent["type"]>([
   "SEND_OK",
   "SEND_FAIL",
   "REPLY_EXPECTED",
+  "QUEUE_DELIVERY_CONFIRMED",
 ]);
 const STREAM_EVENTS = new Set<MachineEvent["type"]>([
   "STREAM_STARTED",
@@ -207,6 +217,7 @@ export function prepareConversationHandoff(
   delete next.handoffStarted;
   delete next.cooldownUntil;
   delete next.replyBaselineAssistantKey;
+  delete next.pendingQueueBaselineUserKey;
   delete next.lastProcessedAssistantKey;
   delete next.pauseReason;
   delete next.errorCode;
@@ -378,6 +389,7 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   delete state.queuedUserText;
   delete state.queuedUserTexts;
   delete state.pendingQueuedUserText;
+  delete state.pendingQueueBaselineUserKey;
   delete state.lastLifecycleSignal;
   delete state.errorCode;
   delete state.pauseReason;
@@ -570,13 +582,18 @@ function clearQueuedMessages(ctx: ReduceContext): boolean {
 function restorePendingQueue(state: RunState): void {
   if (!state.pendingQueuedUserText) return;
   setQueuedMessages(state, [state.pendingQueuedUserText, ...queuedMessages(state)]);
+  clearPendingQueue(state);
+}
+
+function clearPendingQueue(state: RunState): void {
   delete state.pendingQueuedUserText;
+  delete state.pendingQueueBaselineUserKey;
 }
 
 function confirmSend(ctx: ReduceContext): boolean {
   const state = ctx.state;
   if (state.status !== "sending" && !state.pendingQueuedUserText) return false;
-  delete state.pendingQueuedUserText;
+  clearPendingQueue(state);
   if (state.status === "sending") state.status = "streaming";
   return true;
 }
@@ -593,11 +610,19 @@ function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
       return true;
     case "SEND_OK":
       return confirmSend(ctx);
+    case "QUEUE_DELIVERY_CONFIRMED":
+      if (!ctx.state.pendingQueuedUserText || !ctx.state.pendingQueueBaselineUserKey) return false;
+      clearPendingQueue(ctx.state);
+      note(ctx, "info", "Queued message delivery verified in chat");
+      return true;
     case "SEND_FAIL":
       fail(ctx, "send-failed", `Could not send the message: ${event.detail}`);
       return true;
     case "REPLY_EXPECTED":
       if (ctx.state.status !== "sending") return false;
+      if (ctx.state.pendingQueuedUserText && event.baselineUserKey) {
+        ctx.state.pendingQueueBaselineUserKey = event.baselineUserKey;
+      }
       if (event.baselineAssistantKey) {
         ctx.state.replyBaselineAssistantKey = event.baselineAssistantKey;
       } else {
