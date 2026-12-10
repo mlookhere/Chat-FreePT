@@ -1,6 +1,7 @@
 import type { MachineEvent } from "../../common/state-machine";
 import { normalizeRepositoryInput } from "../../common/repository";
 import type { RunState } from "../../common/types";
+import { captureNativeDraft, clearNativeDraft, type NativeDraft } from "../composer";
 import type { DiagnosticsStatus } from "../diagnostics";
 import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
@@ -161,20 +162,12 @@ export class Panel {
     const openSections = sameConversation
       ? Array.from(sections, (el) => el.dataset["section"])
       : [];
-    const queue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
-    const queueOpen = queueEditor !== null && !queueEditor.classList.contains("cfpt-hidden");
     const active = document.activeElement;
 
     this.panelEl.innerHTML = renderPanelBody(state, passive);
     if (!sameConversation) return;
     for (const section of this.panelEl.querySelectorAll<HTMLDetailsElement>("details")) {
       section.open = openSections.includes(section.dataset["section"]);
-    }
-    const nextQueue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    if (queue && nextQueue) nextQueue.value = queue.value;
-    if (queue && nextQueue && queueOpen) {
-      this.panelEl.querySelector('[data-ref="queue-editor"]')?.classList.remove("cfpt-hidden");
     }
     this.restoreFieldFocus(active);
   }
@@ -498,12 +491,6 @@ export class Panel {
 
   private onSecondaryAction(target: HTMLElement): void {
     switch (target.dataset["action"]) {
-      case "showqueue":
-        this.showQueueEditor();
-        break;
-      case "hidequeue":
-        this.hideQueueEditor();
-        break;
       case "savequeue":
         void this.saveQueuedMessage();
         break;
@@ -573,29 +560,18 @@ export class Panel {
     });
   }
 
-  private showQueueEditor(): void {
-    const editor = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-editor"]');
-    editor?.classList.remove("cfpt-hidden");
-    const section = editor?.closest("details");
-    if (section instanceof HTMLDetailsElement) section.open = true;
-    this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')?.focus();
-  }
-
-  private hideQueueEditor(): void {
-    const editor = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-editor"]');
-    editor?.classList.add("cfpt-hidden");
-  }
-
   private async saveQueuedMessage(): Promise<void> {
     if (this.queueSavePending) return;
-    const draft = this.refValue("queue-next");
-    const text = draft.trim();
-    if (!text) return;
+    const draft = captureNativeDraft();
+    if (!draft) {
+      this.setQueueSaveStatus("Enter plain text in chat. Send attachments directly in chat.");
+      return;
+    }
     const conversationId = this.lastConversationId;
     this.queueSavePending = true;
     this.setQueueSaveStatus("Saving…");
     try {
-      const saved = await this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text });
+      const saved = await this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text: draft.text.trim() });
       if (this.disposed || conversationId !== this.lastConversationId) return;
       this.finishQueueSave(saved === true, draft);
     } catch {
@@ -607,16 +583,16 @@ export class Panel {
     }
   }
 
-  private finishQueueSave(saved: boolean, draft: string): void {
+  private finishQueueSave(saved: boolean, draft: NativeDraft): void {
     if (!saved) {
       this.setQueueSaveStatus("Save not confirmed. Check the queue before trying again.");
       return;
     }
-    this.setQueueSaveStatus("");
-    const input = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    if (input?.value !== draft) return;
-    input.value = "";
-    this.hideQueueEditor();
+    this.setQueueSaveStatus(
+      clearNativeDraft(draft)
+        ? "Message queued."
+        : "Message queued. Chat draft was preserved; review it before sending or queueing again.",
+    );
   }
 
   private setQueueSaveStatus(message: string): void {

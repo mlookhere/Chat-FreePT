@@ -72,6 +72,52 @@ function focusComposer(el: HTMLElement): void {
   }
 }
 
+export interface NativeDraft {
+  editor: HTMLElement;
+  form: HTMLFormElement;
+  text: string;
+  html: string;
+}
+
+function hasNativeAttachments(form: HTMLFormElement): boolean {
+  const attachments = form.querySelector("[data-composer-attachments]");
+  if (attachments?.childElementCount || attachments?.textContent?.trim()) return true;
+  return Array.from(form.querySelectorAll<HTMLInputElement>('input[type="file"]')).some(
+    (input) => Boolean(input.files?.length),
+  );
+}
+
+/** Only plain text can be represented by the durable message queue. */
+export function captureNativeDraft(): NativeDraft | null {
+  const editor = query("composer");
+  const form = editor?.closest("form");
+  if (!(editor instanceof HTMLElement) || !form || hasNativeAttachments(form)) return null;
+  if (editor.querySelector(':not(p, div, br), [contenteditable="false"]')) return null;
+  const text = readComposer(editor);
+  if (!text.trim()) return null;
+  return { editor, form, text, html: editor.innerHTML };
+}
+
+/** Never clear a replacement editor, new edits, or newly attached files. */
+export function clearNativeDraft(draft: NativeDraft): boolean {
+  const current = captureNativeDraft();
+  if (!current || current.editor !== draft.editor || current.form !== draft.form) return false;
+  if (current.text !== draft.text || current.html !== draft.html) return false;
+  const selection = window.getSelection();
+  if (!selection) return false;
+  try {
+    draft.editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(draft.editor);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.execCommand("delete");
+    return query("composer") === draft.editor && composerIsEmpty();
+  } catch {
+    return false;
+  }
+}
+
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, 50);

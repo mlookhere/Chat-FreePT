@@ -722,7 +722,7 @@ describe("compact composer workspace", () => {
     expect(nativeForm().hasAttribute("data-cfpt-wide")).toBe(false);
   });
 
-  it("retains an open queue and unsaved text across status changes", () => {
+  it("retains an open queue and the native draft across status changes", () => {
     onboardingDone();
     const panel = makePanel();
     const state = {
@@ -736,26 +736,20 @@ describe("compact composer workspace", () => {
     const drawer = (): HTMLDetailsElement =>
       overlayHost().querySelector<HTMLDetailsElement>('[data-section="queue"]')!;
     drawer().open = true;
-    overlayHost().querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
-    const input = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')!;
-    input.value = "Keep this instruction";
+    const input = nativeComposer();
+    input.textContent = "Keep this instruction";
     input.focus();
-    input.setSelectionRange(4, 9);
 
     panel.render({ ...state, status: "cooldown" });
 
     expect(drawer().open).toBe(true);
-    const restored = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    expect(restored?.value).toBe("Keep this instruction");
-    expect(restored?.selectionStart).toBe(4);
-    expect(restored?.selectionEnd).toBe(9);
-    expect(
-      overlayHost().querySelector('[data-ref="queue-editor"]')?.classList.contains("cfpt-hidden"),
-    ).toBe(false);
+    expect(nativeComposer()).toBe(input);
+    expect(input.textContent).toBe("Keep this instruction");
+    expect(document.activeElement).toBe(input);
+    expect(overlayHost().querySelector('[data-ref="queue-next"]')).toBeNull();
     panel.render({ ...state, conversationId: "conversation-2" });
     expect(drawer().open).toBe(false);
-    const reset = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    expect(reset?.value).toBe("");
+    expect(input.textContent).toBe("Keep this instruction");
   });
 
   it("removes width ownership from a replaced native form", async () => {

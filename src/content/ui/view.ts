@@ -372,17 +372,11 @@ function queueControlsHtml(queue: string[], allowAdd: boolean): string {
     .join("");
   return `
     <div class="cfpt-field">
-      <p class="cfpt-note">Messages run in order before the next automatic continuation. For attachments, use the native chat editor and Send.</p>
+      <p class="cfpt-note">Write in chat, then queue the draft for the next safe turn. Send attachments directly in chat.</p>
       ${items}
-      ${allowAdd ? '<button class="cfpt-btn" type="button" data-action="showqueue">Add queued message</button>' : ""}
+      ${allowAdd ? '<button class="cfpt-btn cfpt-btn-primary" type="button" data-action="savequeue">Queue chat draft</button>' : ""}
       ${queue.length > 0 ? '<button class="cfpt-btn" type="button" data-action="clearqueue">Clear all</button>' : ""}
-      <div class="cfpt-field cfpt-hidden" data-ref="queue-editor">
-        <label>Queued user message</label>
-        <textarea data-ref="queue-next" rows="2" placeholder="Send this at the next safe turn boundary…"></textarea>
-        <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="savequeue">Add to queue</button>
-        <button class="cfpt-btn" type="button" data-action="hidequeue">Cancel</button>
-        <p class="cfpt-note" data-ref="queue-save-status" role="status"></p>
-      </div>
+      <p class="cfpt-note" data-ref="queue-save-status" role="status"></p>
     </div>`;
 }
 

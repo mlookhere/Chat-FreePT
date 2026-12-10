@@ -11,6 +11,7 @@ function fixture(): void {
     <div id="thread-bottom">
       <div data-prompt-textarea-header></div>
       <form data-type="unified-composer">
+        <div data-composer-attachments></div>
         <div data-composer-surface="true">
           <div id="prompt-textarea" contenteditable="true"></div>
         </div>
@@ -53,16 +54,12 @@ describe("panel continuation controls", () => {
     expect(onEvent).not.toHaveBeenCalled();
   });
 
-  it("opens the queue editor and dispatches the next user message", () => {
+  it("queues text from the native chat editor without a secondary textarea", () => {
     const { panel: current, onEvent } = makePanel();
     current.render({ ...newRunState("c1", 1), phase: "developing", status: "streaming" });
 
-    controls.querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
-    const editor = controls.querySelector<HTMLElement>('[data-ref="queue-editor"]');
-    const input = controls.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    expect(editor?.classList.contains("cfpt-hidden")).toBe(false);
-
-    if (input) input.value = "  Run the accessibility checks next.  ";
+    expect(controls.querySelector('[data-ref="queue-next"]')).toBeNull();
+    document.getElementById("prompt-textarea")!.textContent = "  Run the accessibility checks next.  ";
     controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
 
     expect(onEvent).toHaveBeenCalledWith({
@@ -73,12 +70,11 @@ describe("panel continuation controls", () => {
 });
 
 describe("panel durable queue acceptance", () => {
-  function queueDraft(onEvent: ReturnType<typeof vi.fn>): HTMLTextAreaElement {
+  function queueDraft(onEvent: ReturnType<typeof vi.fn>): HTMLElement {
     const { panel: current } = makePanel(onEvent);
     current.render({ ...newRunState("c1", 1), phase: "developing", status: "streaming" });
-    controls.querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
-    const input = controls.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')!;
-    input.value = "retain this draft";
+    const input = document.getElementById("prompt-textarea")!;
+    input.textContent = "retain this draft";
     return input;
   }
 
@@ -95,26 +91,48 @@ describe("panel durable queue acceptance", () => {
     button.click();
     button.click();
     expect(onEvent).toHaveBeenCalledTimes(1);
-    expect(input.value).toBe("retain this draft");
-    resolveSave(true);
-    await Promise.resolve();
-    expect(input.value).toBe("");
+    expect(input.textContent).toBe("retain this draft");
+    const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: vi.fn(() => {
+        input.textContent = "";
+        return true;
+      }),
+    });
+    try {
+      resolveSave(true);
+      await Promise.resolve();
+      expect(input.textContent).toBe("");
+    } finally {
+      if (original) Object.defineProperty(document, "execCommand", original);
+      else Reflect.deleteProperty(document, "execCommand");
+    }
   });
 
   it("preserves the draft if storage does not confirm acceptance", async () => {
     const input = queueDraft(vi.fn().mockResolvedValue(false));
     controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
     await Promise.resolve();
-    expect(input.value).toBe("retain this draft");
+    expect(input.textContent).toBe("retain this draft");
     expect(controls.textContent).toContain("Save not confirmed");
+  });
+
+  it("rejects attachment-bearing drafts without enqueueing or clearing them", () => {
+    const onEvent = vi.fn();
+    const input = queueDraft(onEvent);
+    document.querySelector("[data-composer-attachments]")!.append(document.createElement("span"));
+    controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(input.textContent).toBe("retain this draft");
   });
 
   it("preserves newer edits while a save is pending", async () => {
     const input = queueDraft(vi.fn().mockResolvedValue(true));
     controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
-    input.value = "a newer draft";
+    input.textContent = "a newer draft";
     await Promise.resolve();
-    expect(input.value).toBe("a newer draft");
+    expect(input.textContent).toBe("a newer draft");
   });
 });
 
