@@ -223,6 +223,64 @@ describe("RunController network lifecycle", () => {
     controller.dispose();
   });
 
+  it("recovers a delayed native Testing marker after a markerless network completion", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    emitChatState({ version: 1, event: "generation-complete", requestId: "markerless" });
+    expect(controller.state.status).toBe("streaming");
+    expect(controller.state.nudges).toBe(0);
+
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    mocks.lastAssistantMessage.mockReturnValue({
+      key: "message:late-testing",
+      text: "CHATFREEPT_STATUS: Testing",
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(controller.state.status).toBe("awaiting_user");
+    expect(controller.state.phase).toBe("testing");
+    expect(controller.state.nudges).toBe(0);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it.each(["streaming", "tool"] as const)(
+    "defers markerless completion while native %s activity remains",
+    async (activity) => {
+      vi.useFakeTimers();
+      const controller = makeController(streamingState());
+      watcher().streaming = activity === "streaming";
+      mocks.toolCallIndicatorVisible.mockReturnValue(activity === "tool");
+      emitChatState({ version: 1, event: "generation-complete", requestId: "active" });
+
+      await vi.advanceTimersByTimeAsync(4_500);
+      expect(controller.state.status).toBe("streaming");
+      expect(controller.state.nudges).toBe(0);
+      expect(mocks.clickSend).not.toHaveBeenCalled();
+
+      watcher().streaming = false;
+      mocks.toolCallIndicatorVisible.mockReturnValue(false);
+      watcher().callbacks.onComplete("CHATFREEPT_STATUS: Needs input");
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(controller.state.status).toBe("awaiting_user");
+      expect(controller.state.nudges).toBe(0);
+      controller.dispose();
+    },
+  );
+
+  it("invalidates a pending markerless fallback when a new request starts", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    emitChatState({ version: 1, event: "generation-start", requestId: "old" });
+    emitChatState({ version: 1, event: "generation-complete", requestId: "old" });
+    emitChatState({ version: 1, event: "generation-start", requestId: "new" });
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(controller.state.status).toBe("streaming");
+    expect(controller.state.nudges).toBe(0);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it("uses network completion with a marker even when transcript selectors see nothing", () => {
     vi.useFakeTimers();
     vi.setSystemTime(35_000);

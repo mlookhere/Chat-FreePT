@@ -352,11 +352,16 @@ export class RunController {
   private onGenerationComplete(event: ChatStateEvent): void {
     this.clearNetworkSettleTimer();
     if (this.detectMaxLength() || !this.isReplyInProgress()) return;
-    this.networkCompletedCurrentTurn = true;
     const markerText = event.marker?.text ?? "";
+    const marker = parseMarker(markerText);
+    if (!marker) {
+      this.scheduleNetworkSettleFallback(event.requestId ?? "complete");
+      return;
+    }
+    this.networkCompletedCurrentTurn = true;
     this.dispatch({
       type: "REPLY_COMPLETE",
-      marker: markerText ? parseMarker(markerText) : null,
+      marker,
       text: markerText,
       assistantKey: `network:${event.requestId ?? "complete"}`,
     });
@@ -374,23 +379,36 @@ export class RunController {
 
   private scheduleNetworkSettleFallback(requestId: string): void {
     if (this.networkSettleTimer !== undefined) return;
+    const epoch = this.submissionEpoch;
     this.networkSettleTimer = setTimeout(
       () => {
         this.networkSettleTimer = undefined;
-        if (this.disposed) return;
-        if (this.state.status !== "sending" && this.state.status !== "streaming") return;
-        if (this.detectMaxLength()) return;
-        this.reconcileLiveState(Date.now());
-        if (this.state.status !== "sending" && this.state.status !== "streaming") return;
-        this.dispatch({
-          type: "REPLY_COMPLETE",
-          marker: null,
-          text: "",
-          assistantKey: `network-status:${requestId}`,
-        });
+        if (epoch === this.submissionEpoch) this.settleNetworkFallback(requestId);
       },
       Math.max(this.settings.quietMs, 1500),
     );
+  }
+
+  private settleNetworkFallback(requestId: string): void {
+    if (this.disposed || !this.isReplyInProgress() || this.detectMaxLength()) return;
+    if (this.watcher.isStreaming() || toolCallIndicatorVisible()) {
+      this.scheduleNetworkSettleFallback(requestId);
+      return;
+    }
+    this.reconcileLiveState(Date.now());
+    if (!this.isReplyInProgress()) return;
+
+    // A fresh transcript may still be settling. Let its normal quiet-window check finish.
+    const message = lastMessageRole() === "assistant" ? lastAssistantMessage() : null;
+    if (message && this.isFreshAssistant(message)) return;
+
+    this.networkCompletedCurrentTurn = true;
+    this.dispatch({
+      type: "REPLY_COMPLETE",
+      marker: null,
+      text: "",
+      assistantKey: `network-status:${requestId}`,
+    });
   }
 
   private clearNetworkSettleTimer(): void {
