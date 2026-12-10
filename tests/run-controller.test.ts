@@ -290,6 +290,84 @@ describe("RunController persistence before sending", () => {
   });
 });
 
+describe("RunController pre-submit persistence", () => {
+  function startPlanning(controller: Controller): void {
+    controller.dispatch({
+      type: "USER_START",
+      idea: "preserve the submission",
+      repoMode: "existing",
+      repoName: "owner/project",
+    });
+  }
+
+  it("does not click Send before the sending checkpoint is stored", async () => {
+    let releaseSave!: () => void;
+    mocks.saveRun
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseSave = resolve;
+          }),
+      );
+    const controller = makeController();
+    startPlanning(controller);
+    await flushAsync();
+
+    expect(controller.state.status).toBe("sending");
+    expect(mocks.insertPrompt).toHaveBeenCalledTimes(1);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    expect(watcher().expectReply).not.toHaveBeenCalled();
+
+    releaseSave();
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("restores a reserved queue entry if the final pre-submit save fails", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    mocks.saveRun.mockImplementation(async (state: { status: string }) => {
+      if (state.status === "sending") throw new Error("storage unavailable");
+    });
+    controller.dispatch({ type: "USER_QUEUE_NEXT", text: "retain this message" });
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: CONTINUE");
+    await vi.advanceTimersByTimeAsync(100);
+    await flushAsync();
+
+    expect(mocks.insertPrompt).toHaveBeenCalledTimes(1);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    expect(controller.state.status).toBe("error");
+    expect(controller.state.queuedUserTexts).toEqual(["retain this message"]);
+    expect(controller.state.pendingQueuedUserText).toBeUndefined();
+    controller.dispose();
+  });
+
+  it("honors a pause while the submission checkpoint is being saved", async () => {
+    let releaseSave!: () => void;
+    mocks.saveRun
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseSave = resolve;
+          }),
+      );
+    const controller = makeController();
+    startPlanning(controller);
+    await flushAsync();
+
+    controller.dispatch({ type: "USER_PAUSE" });
+    releaseSave();
+    await flushAsync();
+
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    expect(controller.state.status).toBe("paused");
+    controller.dispose();
+  });
+});
+
 describe("RunController sends and continuation controls", () => {
   it("drives a plan prompt through insert and confirmed send", async () => {
     const controller = makeController();

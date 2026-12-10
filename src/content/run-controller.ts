@@ -739,11 +739,22 @@ export class RunController {
         ? { type: "REPLY_EXPECTED", baselineAssistantKey }
         : { type: "REPLY_EXPECTED" },
     );
-    this.watcher.expectReply();
+  }
+
+  private async readyToSubmit(): Promise<boolean> {
+    const saved = await this.persistQueue;
+    if (this.disposed || this.state.status !== "sending") return false;
+    if (!saved) {
+      this.dispatch({ type: "INSERT_FAIL", detail: "submission state was not saved; nothing sent" });
+      return false;
+    }
+    return true;
   }
 
   private async sendInsertedPrompt(prompt: string): Promise<void> {
+    if (!(await this.readyToSubmit())) return;
     if (this.detectMaxLength()) return;
+    this.watcher.expectReply();
     const cancelled = (): boolean => this.disposed || !this.isReplyInProgress();
     const sent = await clickSend(prompt, () => this.watcher.isStreaming(), cancelled);
     if (cancelled()) return;
