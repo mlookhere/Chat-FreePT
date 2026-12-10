@@ -1,0 +1,784 @@
+import { log } from "../common/log";
+import { parseMarker } from "../common/marker";
+import {
+  buildContinuePrompt,
+  buildDevelopPrompt,
+  buildHandoffPrompt,
+  buildNudgePrompt,
+  buildPlanPrompt,
+  buildUserReply,
+} from "../common/prompts";
+import type { Effect, MachineEvent, PromptKind } from "../common/state-machine";
+import { cooldownRemainingMs, isActive, reduce } from "../common/state-machine";
+import { saveRun } from "../common/storage";
+import type { BgRequest, RunState, Settings } from "../common/types";
+import { subscribeChatState, type ChatStateEvent } from "./chat-state";
+import { clickSend, composerIsEmpty, composerMatchesPrompt, insertPrompt } from "./composer";
+import type { ControllerDiagnosticEvent } from "./diagnostics";
+import { isExtensionContextInvalidated } from "./extension-context";
+import { scanPageSignals } from "./page-signals";
+import { healthCheck, queryGuideTarget } from "./selectors";
+import { StreamWatcher } from "./stream-watch";
+import {
+  completedCheckpoint,
+  lastAssistantMessage,
+  lastMessageRole,
+  lastUserMessageText,
+  toolCallIndicatorVisible,
+  type AssistantMessage,
+} from "./transcript";
+
+// StreamWatcher is the fast path; this heartbeat only repairs missed runtime transitions.
+const RUNTIME_CHECK_MS = 2000;
+const COMPOSER_BUSY_RETRIES = 3;
+const COMPOSER_BUSY_WAIT_MS = 5000;
+const COMPOSER_RESTORE_RETRIES = 10;
+const COMPOSER_RESTORE_WAIT_MS = 500;
+const INTERRUPTED_RECOVERY_MS = 2500;
+
+export class RunController {
+  state: RunState;
+  readonly settings: Settings;
+  private readonly watcher: StreamWatcher;
+  private cooldownTimer: ReturnType<typeof setTimeout> | undefined;
+  private runtimeTimer: ReturnType<typeof setInterval> | undefined;
+  private networkSettleTimer: ReturnType<typeof setTimeout> | undefined;
+  private reloadRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  private networkCompletedCurrentTurn = false;
+  private readonly unsubscribeChatState: () => void;
+  private lastSignal: string | null = null;
+  private observedAssistantKey: string | undefined;
+  private observedAssistantText = "";
+  private observedAssistantSince = 0;
+  private readonly onChange: (state: RunState) => void;
+  private readonly onShowCompletion: () => void;
+  private readonly onConversationHandoff: (state: RunState) => void | Promise<void>;
+  private readonly onContextInvalidated: () => void;
+  private readonly onDiagnosticEvent: (event: ControllerDiagnosticEvent) => void;
+  private readonly withComposerAccess: (task: () => Promise<void>) => Promise<void>;
+  private persistQueue: Promise<void> = Promise.resolve();
+  private disposed = false;
+
+  constructor(
+    initial: RunState,
+    settings: Settings,
+    hooks: {
+      onChange: (state: RunState) => void;
+      onShowCompletion: () => void;
+      onConversationHandoff?: (state: RunState) => void | Promise<void>;
+      onContextInvalidated?: () => void;
+      onDiagnosticEvent?: (event: ControllerDiagnosticEvent) => void;
+      withComposerAccess?: (task: () => Promise<void>) => Promise<void>;
+    },
+  ) {
+    this.state = initial;
+    this.settings = settings;
+    this.onChange = hooks.onChange;
+    this.onShowCompletion = hooks.onShowCompletion;
+    this.onConversationHandoff = hooks.onConversationHandoff ?? (() => undefined);
+    this.onContextInvalidated = hooks.onContextInvalidated ?? (() => undefined);
+    this.onDiagnosticEvent = hooks.onDiagnosticEvent ?? (() => undefined);
+    this.withComposerAccess = hooks.withComposerAccess ?? (async (task) => task());
+    this.watcher = new StreamWatcher(
+      {
+        onStart: () => {
+          this.onDiagnosticEvent({ kind: "watcher", detail: { event: "start" } });
+          if (this.isNewNativeUserTurn()) {
+            this.onGenerationStart();
+          } else if (this.isReplyInProgress()) {
+            this.dispatch({ type: "STREAM_STARTED" });
+          }
+        },
+        onComplete: (text) => {
+          if (this.detectMaxLength()) return;
+          this.onDiagnosticEvent({
+            kind: "watcher",
+            detail: { event: "complete", textLength: text.length },
+          });
+          if (!this.networkCompletedCurrentTurn) this.consumeCompletedReply(text);
+        },
+        onStuck: () => {
+          if (this.detectMaxLength()) return;
+          this.onDiagnosticEvent({ kind: "watcher", detail: { event: "stuck" } });
+          if (this.state.status === "streaming") this.dispatch({ type: "STREAM_STUCK" });
+        },
+      },
+      settings,
+    );
+    this.watcher.start();
+    this.unsubscribeChatState = subscribeChatState((event) => this.onChatState(event));
+    document.addEventListener("visibilitychange", this.onVisibilityResume);
+    window.addEventListener("pageshow", this.onPageShow);
+    this.runtimeTimer = setInterval(() => this.checkRuntime(), RUNTIME_CHECK_MS);
+    this.repairCooldown();
+    this.scheduleInterruptedRecovery();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    document.removeEventListener("visibilitychange", this.onVisibilityResume);
+    window.removeEventListener("pageshow", this.onPageShow);
+    this.watcher.stop();
+    this.unsubscribeChatState();
+    this.clearNetworkSettleTimer();
+    this.clearReloadRecoveryTimer();
+    this.clearCooldownTimer();
+    if (this.runtimeTimer !== undefined) clearInterval(this.runtimeTimer);
+    this.runtimeTimer = undefined;
+  }
+
+  /** A brand-new chat gets its real /c/<uuid> id after the first reply; adopt it in place. */
+  adoptConversationId(conversationId: string): void {
+    this.state = { ...this.state, conversationId };
+    void this.persistState(this.state);
+  }
+
+  /** Serialize storage writes and append one final snapshot before navigation/disposal. */
+  async flushState(): Promise<void> {
+    await this.persistState(this.state);
+  }
+
+  private persistState(state: RunState): Promise<void> {
+    this.persistQueue = this.persistQueue
+      .then(() => saveRun(state))
+      .catch((err) => this.handleChromeFailure("state save failed", err));
+    return this.persistQueue;
+  }
+
+  dispatch(event: MachineEvent): void {
+    if (this.disposed) return;
+    let effectiveEvent: MachineEvent = event;
+    if (event.type === "USER_RESUME") effectiveEvent = this.prepareResume(event);
+    const previous = this.state;
+    this.onDiagnosticEvent({ kind: "machine-event", event: effectiveEvent });
+    const { state, effects } = reduce(this.state, effectiveEvent, this.settings);
+    if (state === this.state) return;
+    this.state = state;
+    this.onDiagnosticEvent({
+      kind: "state-transition",
+      event: effectiveEvent,
+      detail: {
+        fromPhase: previous.phase,
+        fromStatus: previous.status,
+        toPhase: state.phase,
+        toStatus: state.status,
+        effects: effects.map((effect) => effect.do),
+      },
+    });
+    if (previous.status === "cooldown" && state.status !== "cooldown") {
+      this.clearCooldownTimer();
+    }
+    void this.persistState(state);
+    this.onChange(state);
+    for (const effect of effects) void this.execute(effect);
+  }
+
+  private prepareResume(
+    event: Extract<MachineEvent, { type: "USER_RESUME" }>,
+  ): MachineEvent {
+    const lastUserText = event.lastUserText ?? lastUserMessageText();
+    const resume = { ...event, ...(lastUserText ? { lastUserText } : {}) };
+    if (this.state.status !== "awaiting_user" || this.watcher.isStreaming()) return resume;
+    const role = lastMessageRole();
+    const message = role === "assistant" ? lastAssistantMessage() : null;
+    if (message && this.isFreshAssistant(message)) return resume;
+    if (message && this.matchesWaitingMarker(message)) {
+      return { ...resume, resumeMode: "continue" };
+    }
+    return { ...resume, resumeMode: "wait" };
+  }
+
+  /** Re-derive the machine's position from the live DOM (resume, reload, manual resume). */
+  reconcile(): void {
+    this.reconcileLiveState(Date.now());
+  }
+
+  private readonly onVisibilityResume = (): void => {
+    if (document.visibilityState === "visible") this.recoverAfterWake();
+  };
+
+  private readonly onPageShow = (): void => {
+    this.recoverAfterWake();
+  };
+
+  private recoverAfterWake(): void {
+    if (this.disposed) return;
+    this.watcher.recoverFromWake();
+    if (isActive(this.state) || this.state.status === "awaiting_user") {
+      this.reconcileLiveState(Date.now());
+    }
+  }
+
+  private onChatState(event: ChatStateEvent): void {
+    if (this.disposed) return;
+    this.onDiagnosticEvent({
+      kind: "network-lifecycle",
+      detail: {
+        event: event.event,
+        requestId: event.requestId ?? "",
+        status: event.status ?? "",
+        markerStatus: event.marker?.status ?? "",
+        reason: event.reason ?? "",
+      },
+    });
+
+    switch (event.event) {
+      case "generation-start":
+        this.onGenerationStart();
+        return;
+      case "generation-interrupted":
+        this.onGenerationInterrupted();
+        return;
+      case "generation-complete":
+        this.onGenerationComplete(event);
+        return;
+      case "stream-status":
+        if (event.status === "COMPLETE" && this.isReplyInProgress()) {
+          this.scheduleNetworkSettleFallback(event.requestId ?? "status");
+        }
+        return;
+      case "generation-aborted":
+        this.onGenerationAborted(event);
+        return;
+    }
+  }
+
+  private isReplyInProgress(): boolean {
+    return this.state.status === "sending" || this.state.status === "streaming";
+  }
+
+  private isNewNativeUserTurn(): boolean {
+    const status = this.state.status;
+    return (
+      (status === "awaiting_user" || status === "cooldown") &&
+      this.watcher.isStreaming() &&
+      lastMessageRole() === "user"
+    );
+  }
+
+  private onGenerationStart(): void {
+    this.clearNetworkSettleTimer();
+    this.clearReloadRecoveryTimer();
+    this.networkCompletedCurrentTurn = false;
+    const status = this.state.status;
+    if (
+      this.isReplyInProgress() ||
+      status === "cooldown" ||
+      status === "awaiting_user" ||
+      (status === "paused" && this.state.lastLifecycleSignal === "generation-interrupted")
+    ) {
+      this.dispatch({ type: "STREAM_STARTED" });
+    }
+  }
+
+  private onGenerationInterrupted(): void {
+    this.clearNetworkSettleTimer();
+    if (this.maybeContinueGitHubPermission()) return;
+    const phase = this.state.phase;
+    if (phase === "planning" || phase === "developing" || phase === "plan_ready") {
+      this.dispatch({ type: "STREAM_INTERRUPTED", reason: "Generation stopped in ChatGPT" });
+      this.scheduleInterruptedRecovery();
+    }
+  }
+
+  private onGenerationComplete(event: ChatStateEvent): void {
+    this.clearNetworkSettleTimer();
+    if (this.detectMaxLength() || !this.isReplyInProgress()) return;
+    this.networkCompletedCurrentTurn = true;
+    const markerText = event.marker?.text ?? "";
+    this.dispatch({
+      type: "REPLY_COMPLETE",
+      marker: markerText ? parseMarker(markerText) : null,
+      text: markerText,
+      assistantKey: `network:${event.requestId ?? "complete"}`,
+    });
+  }
+
+  private onGenerationAborted(event: ChatStateEvent): void {
+    this.clearNetworkSettleTimer();
+    if (this.maybeContinueGitHubPermission() || !this.isReplyInProgress()) return;
+    this.dispatch({
+      type: "STREAM_INTERRUPTED",
+      reason: event.reason ? `Generation interrupted (${event.reason})` : "Generation interrupted",
+    });
+    this.scheduleInterruptedRecovery();
+  }
+
+  private scheduleNetworkSettleFallback(requestId: string): void {
+    if (this.networkSettleTimer !== undefined) return;
+    this.networkSettleTimer = setTimeout(
+      () => {
+        this.networkSettleTimer = undefined;
+        if (this.disposed) return;
+        if (this.state.status !== "sending" && this.state.status !== "streaming") return;
+        if (this.detectMaxLength()) return;
+        this.reconcileLiveState(Date.now());
+        if (this.state.status !== "sending" && this.state.status !== "streaming") return;
+        this.dispatch({
+          type: "REPLY_COMPLETE",
+          marker: null,
+          text: "",
+          assistantKey: `network-status:${requestId}`,
+        });
+      },
+      Math.max(this.settings.quietMs, 1500),
+    );
+  }
+
+  private clearNetworkSettleTimer(): void {
+    if (this.networkSettleTimer !== undefined) clearTimeout(this.networkSettleTimer);
+    this.networkSettleTimer = undefined;
+  }
+
+  private scheduleInterruptedRecovery(): void {
+    if (
+      (this.state.status !== "paused" && this.state.status !== "streaming") ||
+      this.state.lastLifecycleSignal !== "generation-interrupted"
+    ) {
+      return;
+    }
+
+    this.clearReloadRecoveryTimer();
+    this.reloadRecoveryTimer = setTimeout(() => {
+      this.reloadRecoveryTimer = undefined;
+      this.recoverInterruptedState();
+    }, INTERRUPTED_RECOVERY_MS);
+  }
+
+  private recoverInterruptedState(): void {
+    if (
+      this.disposed ||
+      (this.state.status !== "paused" && this.state.status !== "streaming") ||
+      this.state.lastLifecycleSignal !== "generation-interrupted" ||
+      this.watcher.isStreaming() ||
+      toolCallIndicatorVisible()
+    ) {
+      return;
+    }
+
+    if (this.detectMaxLength()) return;
+
+    const role = lastMessageRole();
+    const assistant = role === "assistant" ? lastAssistantMessage() : null;
+    if (assistant && this.isFreshAssistant(assistant)) {
+      if (this.state.status === "paused") this.dispatch({ type: "STREAM_STARTED" });
+      this.reconcileLiveState(Date.now());
+      return;
+    }
+
+    this.onDiagnosticEvent({
+      kind: "recovery",
+      detail: { event: "interrupted-continuation" },
+    });
+    if (this.state.status === "paused") this.dispatch({ type: "USER_RESUME" });
+    else this.dispatch({ type: "RECOVERY_CONTINUE" });
+  }
+
+  private clearReloadRecoveryTimer(): void {
+    if (this.reloadRecoveryTimer !== undefined) clearTimeout(this.reloadRecoveryTimer);
+    this.reloadRecoveryTimer = undefined;
+  }
+
+  private checkRuntime(): void {
+    if (this.disposed) return;
+    if (this.state.status === "idle") {
+      this.restoreExistingCheckpoint();
+      return;
+    }
+    if (this.maybeContinueGitHubPermission()) return;
+    if (this.state.status === "paused") {
+      if (
+        this.state.lastLifecycleSignal === "generation-interrupted" &&
+        !this.state.handoffStarted &&
+        scanPageSignals() === "conversation-full"
+      ) {
+        this.detectMaxLength();
+      }
+      return;
+    }
+    if (!isActive(this.state) && this.state.status !== "awaiting_user") return;
+    this.pollSignals();
+    this.reconcileLiveState(Date.now());
+  }
+
+  private restoreExistingCheckpoint(): void {
+    if (this.state.repo || this.state.idea || this.state.repoName || this.watcher.isStreaming()) {
+      return;
+    }
+    const checkpoint = completedCheckpoint(this.state.conversationId);
+    if (!checkpoint?.marker) return;
+    this.dispatch({
+      type: "RESTORE_CHECKPOINT",
+      marker: checkpoint.marker,
+      assistantKey: checkpoint.key,
+    });
+  }
+
+  private maybeContinueGitHubPermission(): boolean {
+    const state = this.state;
+    const recoverablePhase =
+      state.phase === "planning" || state.phase === "developing" || state.phase === "plan_ready";
+    const recoverableStatus =
+      state.status === "sending" ||
+      state.status === "streaming" ||
+      (state.status === "paused" && state.lastLifecycleSignal === "generation-interrupted");
+    if (!recoverablePhase || !recoverableStatus) return false;
+
+    const button = queryGuideTarget("githubPermissionContinueButton");
+    if (!button || button.getAttribute("aria-disabled") === "true") return false;
+    if (button instanceof HTMLButtonElement && button.disabled) return false;
+
+    this.clearReloadRecoveryTimer();
+    this.onDiagnosticEvent({
+      kind: "permission-recovery",
+      detail: { event: "continue-clicked" },
+    });
+    button.click();
+    this.dispatch({ type: "PERMISSION_CONTINUED" });
+    return true;
+  }
+
+  private detectMaxLength(): boolean {
+    if (scanPageSignals() !== "conversation-full") return false;
+    if (!this.state.handoffStarted) {
+      this.dispatch({ type: "PAGE_SIGNAL", signal: "conversation-full" });
+    }
+    return true;
+  }
+
+  private pollSignals(): void {
+    if (!isActive(this.state) && this.state.status !== "awaiting_user") return;
+    const signal = scanPageSignals();
+    if (!signal) {
+      this.lastSignal = null;
+      return;
+    }
+    if (signal === this.lastSignal) return;
+    this.lastSignal = signal;
+    this.dispatch({ type: "PAGE_SIGNAL", signal });
+  }
+
+  private reconcileLiveState(now: number): void {
+    this.reportLiveState();
+    if (this.state.status === "cooldown") {
+      this.repairCooldown();
+      return;
+    }
+    if (!this.isReplyInProgress() && this.state.status !== "awaiting_user") {
+      this.resetObservedAssistant();
+      return;
+    }
+    if (this.watcher.isStreaming()) {
+      this.resetObservedAssistant();
+      if (this.isNewNativeUserTurn()) this.onGenerationStart();
+      else if (this.isReplyInProgress()) this.dispatch({ type: "STREAM_STARTED" });
+      return;
+    }
+    const message = lastMessageRole() === "assistant" ? lastAssistantMessage() : null;
+    if (!message || !this.isFreshAssistant(message)) {
+      this.resetObservedAssistant();
+      if (message && this.matchesWaitingMarker(message)) {
+        this.dispatch({ type: "RESUME_RECHECK_FAILED" });
+      }
+      return;
+    }
+    this.observeAssistant(message, now);
+  }
+
+  private reportLiveState(): void {
+    const liveAssistant = lastAssistantMessage();
+    this.onDiagnosticEvent({
+      kind: "reconcile",
+      detail: {
+        status: this.state.status,
+        phase: this.state.phase,
+        watcherStreaming: this.watcher.isStreaming(),
+        lastRole: lastMessageRole() ?? "none",
+        assistantKey: liveAssistant?.key ?? "",
+        assistantLength: liveAssistant?.text.length ?? 0,
+        toolVisible: toolCallIndicatorVisible(),
+      },
+    });
+  }
+
+  private observeAssistant(message: AssistantMessage, now: number): void {
+    const marker = message.marker ?? parseMarker(message.text);
+    if (marker) {
+      this.resetObservedAssistant();
+      this.dispatch({
+        type: "REPLY_COMPLETE",
+        marker,
+        text: message.text,
+        assistantKey: message.key,
+      });
+      return;
+    }
+
+    // While explicitly waiting for the user, only a fresh protocol-bearing reply can
+    // resume automation. Plain assistant prose should not create a recovery nudge.
+    if (this.state.status === "awaiting_user") {
+      this.resetObservedAssistant();
+      return;
+    }
+
+    if (this.observedAssistantKey !== message.key || this.observedAssistantText !== message.text) {
+      this.observedAssistantKey = message.key;
+      this.observedAssistantText = message.text;
+      this.observedAssistantSince = now;
+      return;
+    }
+
+    const quietMs = toolCallIndicatorVisible() ? this.settings.toolQuietMs : this.settings.quietMs;
+    if (now - this.observedAssistantSince >= quietMs) {
+      this.resetObservedAssistant();
+      this.dispatch({
+        type: "REPLY_COMPLETE",
+        marker: null,
+        text: message.text,
+        assistantKey: message.key,
+      });
+    }
+  }
+
+  private consumeCompletedReply(text: string): void {
+    const live = lastAssistantMessage();
+    const assistantKey = live?.text === text ? live.key : undefined;
+    this.resetObservedAssistant();
+    this.dispatch({
+      type: "REPLY_COMPLETE",
+      marker: (assistantKey ? live?.marker : undefined) ?? parseMarker(text),
+      text,
+      ...(assistantKey ? { assistantKey } : {}),
+    });
+  }
+
+  private matchesWaitingMarker(message: AssistantMessage): boolean {
+    const marker = message.marker ?? parseMarker(message.text);
+    const previous = this.state.lastMarker;
+    return Boolean(
+      marker &&
+        previous &&
+        (previous.status === "NEEDS_INPUT" || previous.status === "TESTING") &&
+        marker.raw === previous.raw,
+    );
+  }
+
+  private isFreshAssistant(message: AssistantMessage): boolean {
+    if (message.key === this.state.lastProcessedAssistantKey) return false;
+    if (message.key === this.state.replyBaselineAssistantKey) return false;
+    return !(
+      this.state.lastLifecycleSignal === "generation-complete" &&
+      this.matchesWaitingMarker(message)
+    );
+  }
+
+  private resetObservedAssistant(): void {
+    this.observedAssistantKey = undefined;
+    this.observedAssistantText = "";
+    this.observedAssistantSince = 0;
+  }
+
+  private async execute(effect: Effect): Promise<void> {
+    this.onDiagnosticEvent({ kind: "effect", effect });
+    switch (effect.do) {
+      case "insertAndSend": {
+        await this.insertAndSend(effect.kind, effect.text);
+        break;
+      }
+      case "startCooldown": {
+        this.scheduleCooldown(effect.ms);
+        break;
+      }
+      case "notify": {
+        if (!this.settings.notificationsEnabled) break;
+        this.sendToBackground({ type: "notify", title: effect.title, message: effect.message });
+        break;
+      }
+      case "badge": {
+        this.sendToBackground({ type: "badge", text: effect.text });
+        break;
+      }
+      case "showCompletion": {
+        this.onShowCompletion();
+        break;
+      }
+      case "handoffConversation": {
+        await this.onConversationHandoff({ ...this.state });
+        break;
+      }
+      case "reconcile": {
+        this.reconcile();
+        break;
+      }
+    }
+  }
+
+  private repairCooldown(): void {
+    if (this.state.status !== "cooldown") return;
+    const remaining = cooldownRemainingMs(this.state);
+    if (remaining <= 0) {
+      this.clearCooldownTimer();
+      this.dispatch({ type: "COOLDOWN_ELAPSED" });
+      return;
+    }
+    if (this.cooldownTimer === undefined) this.scheduleCooldown(remaining);
+  }
+
+  private scheduleCooldown(ms: number): void {
+    if (this.cooldownTimer !== undefined || this.disposed) return;
+    this.cooldownTimer = setTimeout(
+      () => {
+        this.cooldownTimer = undefined;
+        this.dispatch({ type: "COOLDOWN_ELAPSED" });
+      },
+      Math.max(0, ms),
+    );
+  }
+
+  private clearCooldownTimer(): void {
+    if (this.cooldownTimer !== undefined) clearTimeout(this.cooldownTimer);
+    this.cooldownTimer = undefined;
+  }
+
+  private buildPrompt(kind: PromptKind, text?: string): string {
+    const repo = this.state.repo ?? this.state.repoName;
+    switch (kind) {
+      case "plan":
+        return buildPlanPrompt({
+          idea: this.state.idea,
+          repo,
+          templateRepo: this.settings.templateRepo,
+        });
+      case "develop":
+        return buildDevelopPrompt(this.settings, repo);
+      case "continue":
+        return buildContinuePrompt(this.settings, false, repo);
+      case "contract_refresh":
+        return buildContinuePrompt(this.settings, true, repo);
+      case "nudge":
+        return buildNudgePrompt(repo);
+      case "handoff":
+        return buildHandoffPrompt(this.state);
+      case "user_text":
+      case "queued_user_text":
+        return buildUserReply(text ?? "", repo);
+    }
+  }
+
+  private async insertAndSend(kind: PromptKind, text?: string): Promise<void> {
+    if (this.disposed) return;
+
+    // The native composer owner guarantees its guard is restored even when this task exits early.
+    await this.withComposerAccess(() => this.performInsertAndSend(kind, text));
+  }
+
+  private async performInsertAndSend(kind: PromptKind, text?: string): Promise<void> {
+    if (this.detectMaxLength()) return;
+    if (!(await this.composerAvailable())) return;
+    if (this.detectMaxLength()) return;
+    const prompt = this.buildPrompt(kind, text);
+    if (!(await this.composerDraftSafe(kind, prompt))) return;
+    if (this.insertionCancelled()) return;
+
+    const inserted = await insertPrompt(prompt, () => this.insertionCancelled());
+    if (this.insertionCancelled()) return;
+    if (!inserted.ok) {
+      this.dispatch({ type: "INSERT_FAIL", detail: inserted.error ?? "unknown" });
+      return;
+    }
+
+    this.dispatch({ type: "INSERT_OK" });
+    this.armExpectedReply();
+    await this.sendInsertedPrompt(prompt);
+  }
+
+  private async composerAvailable(): Promise<boolean> {
+    const health = await this.waitForComposerRestore();
+    if (this.disposed) return false;
+    if (health.missing.length === 0) return true;
+
+    this.dispatch({
+      type: "INSERT_FAIL",
+      detail: `page structure changed (missing: ${health.missing.join(", ")})`,
+    });
+    return false;
+  }
+
+  private insertionCancelled(): boolean {
+    return this.disposed || this.state.status !== "inserting";
+  }
+
+  private async composerDraftSafe(kind: PromptKind, prompt: string): Promise<boolean> {
+    const delayed = kind !== "plan" && kind !== "develop" && kind !== "user_text";
+    if (!delayed) return true;
+
+    for (let retry = 0; retry <= COMPOSER_BUSY_RETRIES; retry += 1) {
+      if (this.insertionCancelled()) return false;
+      if (composerIsEmpty() || composerMatchesPrompt(prompt)) return true;
+      if (retry === COMPOSER_BUSY_RETRIES) {
+        this.dispatch({ type: "INSERT_FAIL", detail: "the composer has your draft in it" });
+        return false;
+      }
+      await sleep(COMPOSER_BUSY_WAIT_MS);
+    }
+    return false;
+  }
+
+  private armExpectedReply(): void {
+    const baselineAssistantKey = lastAssistantMessage()?.key;
+    this.dispatch(
+      baselineAssistantKey
+        ? { type: "REPLY_EXPECTED", baselineAssistantKey }
+        : { type: "REPLY_EXPECTED" },
+    );
+    this.watcher.expectReply();
+  }
+
+  private async sendInsertedPrompt(prompt: string): Promise<void> {
+    if (this.detectMaxLength()) return;
+    const cancelled = (): boolean => this.disposed || !this.isReplyInProgress();
+    const sent = await clickSend(prompt, () => this.watcher.isStreaming(), cancelled);
+    if (cancelled()) return;
+    if (this.detectMaxLength()) return;
+    if (!sent.ok) {
+      this.watcher.cancelExpectedReply();
+      this.dispatch({ type: "SEND_FAIL", detail: sent.error ?? "unknown" });
+      return;
+    }
+    this.dispatch({ type: "SEND_OK" });
+  }
+
+  private async waitForComposerRestore(): Promise<ReturnType<typeof healthCheck>> {
+    let health = healthCheck();
+    for (
+      let retry = 0;
+      retry < COMPOSER_RESTORE_RETRIES && health.missing.includes("composer");
+      retry += 1
+    ) {
+      await sleep(COMPOSER_RESTORE_WAIT_MS);
+      if (this.disposed) return health;
+      health = healthCheck();
+    }
+    return health;
+  }
+
+  private sendToBackground(message: BgRequest): void {
+    void chrome.runtime
+      .sendMessage(message)
+      .catch((err) => this.handleChromeFailure("background message failed", err, true));
+  }
+
+  private handleChromeFailure(message: string, error: unknown, debug = false): void {
+    if (isExtensionContextInvalidated(error)) {
+      this.dispose();
+      this.onContextInvalidated();
+      return;
+    }
+    if (debug) log.debug(message, error);
+    else log.warn(message, error);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
