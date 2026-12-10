@@ -243,7 +243,7 @@ describe("RunController state persistence", () => {
   });
 });
 
-describe("RunController sends and continuation controls", () => {
+describe("RunController persistence before sending", () => {
   it("waits for the project snapshot before writing into the native composer", async () => {
     let releaseSave!: () => void;
     mocks.saveRun.mockImplementationOnce(
@@ -288,7 +288,9 @@ describe("RunController sends and continuation controls", () => {
     expect(controller.state.pauseReason).toContain("project state was not saved");
     controller.dispose();
   });
+});
 
+describe("RunController sends and continuation controls", () => {
   it("drives a plan prompt through insert and confirmed send", async () => {
     const controller = makeController();
 
