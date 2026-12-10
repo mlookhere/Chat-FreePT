@@ -56,7 +56,7 @@ export class RunController {
   private readonly onContextInvalidated: () => void;
   private readonly onDiagnosticEvent: (event: ControllerDiagnosticEvent) => void;
   private readonly withComposerAccess: (task: () => Promise<void>) => Promise<void>;
-  private persistQueue: Promise<void> = Promise.resolve();
+  private persistQueue: Promise<boolean> = Promise.resolve(true);
   private disposed = false;
 
   constructor(
@@ -138,10 +138,16 @@ export class RunController {
     await this.persistState(this.state);
   }
 
-  private persistState(state: RunState): Promise<void> {
+  private persistState(state: RunState): Promise<boolean> {
     this.persistQueue = this.persistQueue
-      .then(() => saveRun(state))
-      .catch((err) => this.handleChromeFailure("state save failed", err));
+      .then(async () => {
+        await saveRun(state);
+        return true;
+      })
+      .catch((err) => {
+        this.handleChromeFailure("state save failed", err);
+        return false;
+      });
     return this.persistQueue;
   }
 
@@ -663,7 +669,12 @@ export class RunController {
   }
 
   private async insertAndSend(kind: PromptKind, text?: string): Promise<void> {
-    if (this.disposed) return;
+    const saved = await this.persistQueue;
+    if (this.insertionCancelled()) return;
+    if (!saved) {
+      this.dispatch({ type: "INSERT_FAIL", detail: "project state was not saved; nothing sent" });
+      return;
+    }
 
     // The native composer owner guarantees its guard is restored even when this task exits early.
     await this.withComposerAccess(() => this.performInsertAndSend(kind, text));

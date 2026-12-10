@@ -176,7 +176,7 @@ function watcher(): (typeof mocks.watchers)[number] {
 }
 
 async function flushAsync(): Promise<void> {
-  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  for (let i = 0; i < 30; i += 1) await Promise.resolve();
 }
 
 beforeEach(() => {
@@ -244,6 +244,51 @@ describe("RunController state persistence", () => {
 });
 
 describe("RunController sends and continuation controls", () => {
+  it("waits for the project snapshot before writing into the native composer", async () => {
+    let releaseSave!: () => void;
+    mocks.saveRun.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        }),
+    );
+    const controller = makeController();
+    controller.dispatch({
+      type: "USER_START",
+      idea: "preserve the project",
+      repoMode: "existing",
+      repoName: "owner/project",
+    });
+    await flushAsync();
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    releaseSave();
+    await flushAsync();
+    expect(mocks.insertPrompt).toHaveBeenCalledTimes(1);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("does not insert or send when the project snapshot fails to save", async () => {
+    mocks.saveRun.mockRejectedValueOnce(new Error("storage unavailable"));
+    const controller = makeController();
+    controller.dispatch({
+      type: "USER_START",
+      idea: "retain this project",
+      repoMode: "existing",
+      repoName: "owner/project",
+    });
+    await flushAsync();
+
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    expect(controller.state.status).toBe("error");
+    expect(controller.state.idea).toBe("retain this project");
+    expect(controller.state.pauseReason).toContain("project state was not saved");
+    controller.dispose();
+  });
+
   it("drives a plan prompt through insert and confirmed send", async () => {
     const controller = makeController();
 
