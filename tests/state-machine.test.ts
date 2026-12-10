@@ -674,6 +674,49 @@ function reserved(): RunState {
   ]).state;
 }
 
+describe("durable native draft receipts", () => {
+  it("deduplicates native draft retries after serialization without dropping ordinary repeats", () => {
+    const event = { type: "USER_QUEUE_NEXT", text: "draft", nativeDraft: true } as const;
+    const accepted = reduce(toStreaming(start()), event, settings).state;
+    const restored = JSON.parse(JSON.stringify(accepted)) as RunState;
+    const retried = reduce(restored, event, settings);
+    expect(retried.state.queuedUserTexts).toEqual(["draft"]);
+    expect(retried.state.queuedDraftText).toBe("draft");
+    expect(retried.effects).toEqual([]);
+    const repeated = reduce(
+      retried.state,
+      { type: "USER_QUEUE_NEXT", text: "draft" },
+      settings,
+    ).state;
+    expect(repeated.queuedUserTexts).toEqual(["draft", "draft"]);
+  });
+
+  it("allows another identical native draft after the previous clear is acknowledged", () => {
+    const event = { type: "USER_QUEUE_NEXT", text: "draft", nativeDraft: true } as const;
+    const accepted = reduce(toStreaming(start()), event, settings).state;
+    const cleared = reduce(
+      accepted,
+      { type: "USER_QUEUE_DRAFT_CLEARED", text: "draft" },
+      settings,
+    ).state;
+    expect(cleared.queuedDraftText).toBeUndefined();
+    expect(reduce(cleared, event, settings).state.queuedUserTexts).toEqual(["draft", "draft"]);
+  });
+
+  it("does not acknowledge a different draft and releases a removed receipt", () => {
+    const accepted = reduce(
+      toStreaming(start()),
+      { type: "USER_QUEUE_NEXT", text: "draft", nativeDraft: true },
+      settings,
+    ).state;
+    expect(
+      reduce(accepted, { type: "USER_QUEUE_DRAFT_CLEARED", text: "other" }, settings).state,
+    ).toBe(accepted);
+    const removed = reduce(accepted, { type: "USER_REMOVE_QUEUE", index: 0 }, settings).state;
+    expect(removed.queuedDraftText).toBeUndefined();
+  });
+});
+
 describe("queued delivery reservation", () => {
   it("restores the message to the front when insertion fails", () => {
     const result = reduce(reserved(), { type: "INSERT_FAIL", detail: "busy" }, settings).state;

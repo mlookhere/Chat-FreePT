@@ -1,7 +1,12 @@
 import type { MachineEvent } from "../../common/state-machine";
 import { normalizeRepositoryInput } from "../../common/repository";
 import type { RunState } from "../../common/types";
-import { captureNativeDraft, clearNativeDraft, sameNativeDraft, type NativeDraft } from "../composer";
+import {
+  captureNativeDraft,
+  clearNativeDraft,
+  sameNativeDraft,
+  type NativeDraft,
+} from "../composer";
 import type { DiagnosticsStatus } from "../diagnostics";
 import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
@@ -516,12 +521,14 @@ export class Panel {
         });
         break;
       case "queue-remove":
+        this.queuedDraft = null;
         this.hooks.onEvent({
           type: "USER_REMOVE_QUEUE",
           index: Number(target.dataset["index"]),
         });
         break;
       case "clearqueue":
+        this.queuedDraft = null;
         this.hooks.onEvent({ type: "USER_CLEAR_QUEUE" });
         break;
       case "queue-delivered":
@@ -583,7 +590,11 @@ export class Panel {
     this.queueSavePending = true;
     this.setQueueSaveStatus("Saving…");
     try {
-      const saved = await this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text: draft.text.trim() });
+      const saved = await this.hooks.onEvent({
+        type: "USER_QUEUE_NEXT",
+        text: draft.text.trim(),
+        nativeDraft: true,
+      });
       if (this.disposed || conversationId !== this.lastConversationId) return;
       this.finishQueueSave(saved === true, draft);
     } catch {
@@ -602,6 +613,9 @@ export class Panel {
     }
     const cleared = clearNativeDraft(draft);
     this.queuedDraft = cleared ? null : draft;
+    if (cleared) {
+      this.hooks.onEvent({ type: "USER_QUEUE_DRAFT_CLEARED", text: draft.text.trim() });
+    }
     this.setQueueSaveStatus(
       cleared
         ? "Message queued."

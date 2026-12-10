@@ -69,6 +69,7 @@ describe("panel continuation controls", () => {
     expect(onEvent).toHaveBeenCalledWith({
       type: "USER_QUEUE_NEXT",
       text: "Run the accessibility checks next.",
+      nativeDraft: true,
     });
   });
 });
@@ -108,6 +109,10 @@ describe("panel durable queue acceptance", () => {
       resolveSave(true);
       await Promise.resolve();
       expect(input.textContent).toBe("");
+      expect(onEvent).toHaveBeenCalledWith({
+        type: "USER_QUEUE_DRAFT_CLEARED",
+        text: "retain this draft",
+      });
     } finally {
       if (original) Object.defineProperty(document, "execCommand", original);
       else Reflect.deleteProperty(document, "execCommand");

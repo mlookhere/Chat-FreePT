@@ -81,6 +81,8 @@ export interface RunState {
   queuedUserText?: string;
   /** Ordered user-authored messages sent before generic automatic continuation. */
   queuedUserTexts?: string[];
+  /** Last native draft accepted into the queue, until its editor clear is acknowledged. */
+  queuedDraftText?: string;
   /** Reserved queue message retained until native send confirmation. */
   pendingQueuedUserText?: string;
   /** Stable user turn preceding a reserved queue submission. */

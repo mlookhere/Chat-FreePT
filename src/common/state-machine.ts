@@ -19,7 +19,8 @@ export type MachineEvent =
   | { type: "USER_NEW_PROJECT" }
   | { type: "USER_REPLY"; text: string }
   | { type: "USER_SET_AUTO_CONTINUE"; enabled: boolean }
-  | { type: "USER_QUEUE_NEXT"; text: string }
+  | { type: "USER_QUEUE_NEXT"; text: string; nativeDraft?: boolean }
+  | { type: "USER_QUEUE_DRAFT_CLEARED"; text: string }
   | { type: "USER_REMOVE_QUEUE"; index: number }
   | { type: "USER_MOVE_QUEUE"; index: number; direction: -1 | 1 }
   | { type: "USER_CLEAR_QUEUE" }
@@ -93,6 +94,7 @@ type UserEvent = Extract<
       | "USER_REPLY"
       | "USER_SET_AUTO_CONTINUE"
       | "USER_QUEUE_NEXT"
+      | "USER_QUEUE_DRAFT_CLEARED"
       | "USER_REMOVE_QUEUE"
       | "USER_MOVE_QUEUE"
       | "USER_CLEAR_QUEUE"
@@ -154,6 +156,7 @@ const USER_EVENTS = new Set<MachineEvent["type"]>([
   "USER_REPLY",
   "USER_SET_AUTO_CONTINUE",
   "USER_QUEUE_NEXT",
+  "USER_QUEUE_DRAFT_CLEARED",
   "USER_REMOVE_QUEUE",
   "USER_MOVE_QUEUE",
   "USER_CLEAR_QUEUE",
@@ -222,6 +225,7 @@ export function prepareConversationHandoff(
   delete next.replyBaselineAssistantKey;
   delete next.pendingQueueBaselineUserKey;
   delete next.pendingQueueReply;
+  delete next.queuedDraftText;
   delete next.lastProcessedAssistantKey;
   delete next.pauseReason;
   delete next.errorCode;
@@ -331,6 +335,8 @@ function reduceUserEvent(ctx: ReduceContext, event: UserEvent): boolean {
       return setAutoContinue(ctx, event.enabled);
     case "USER_QUEUE_NEXT":
       return queueNextMessage(ctx, event);
+    case "USER_QUEUE_DRAFT_CLEARED":
+      return acknowledgeDraftClear(ctx.state, event.text);
     case "USER_REMOVE_QUEUE":
       return removeQueuedMessage(ctx, event);
     case "USER_MOVE_QUEUE":
@@ -394,6 +400,7 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   state.startedAt = ctx.now;
   delete state.queuedUserText;
   delete state.queuedUserTexts;
+  delete state.queuedDraftText;
   clearPendingQueue(state);
   delete state.lastLifecycleSignal;
   delete state.errorCode;
@@ -560,6 +567,9 @@ function setAutoContinue(ctx: ReduceContext, _enabled: boolean): boolean {
 function queueNextMessage(ctx: ReduceContext, event: QueueEvent): boolean {
   const text = event.text.trim();
   if (!text || !isContinuablePhase(ctx.state)) return false;
+  // A repeated native draft transfer must persist the same receipt, not append again.
+  if (event.nativeDraft && ctx.state.queuedDraftText === text) return true;
+  if (event.nativeDraft) ctx.state.queuedDraftText = text;
   setQueuedMessages(ctx.state, [...queuedMessages(ctx.state), text]);
   note(ctx, "info", "Queued user message");
 
@@ -570,12 +580,19 @@ function queueNextMessage(ctx: ReduceContext, event: QueueEvent): boolean {
   return true;
 }
 
+function acknowledgeDraftClear(state: RunState, text: string): boolean {
+  if (!state.queuedDraftText || state.queuedDraftText !== text.trim()) return false;
+  delete state.queuedDraftText;
+  return true;
+}
+
 function removeQueuedMessage(ctx: ReduceContext, event: RemoveQueueEvent): boolean {
   const queue = queuedMessages(ctx.state);
   if (!Number.isInteger(event.index) || event.index < 0 || event.index >= queue.length) {
     return false;
   }
-  queue.splice(event.index, 1);
+  const [removed] = queue.splice(event.index, 1);
+  if (removed && !queue.includes(removed)) acknowledgeDraftClear(ctx.state, removed);
   setQueuedMessages(ctx.state, queue);
   note(ctx, "info", "Removed queued user message");
   return true;
@@ -603,6 +620,10 @@ function moveQueuedMessage(ctx: ReduceContext, event: MoveQueueEvent): boolean {
 
 function clearQueuedMessages(ctx: ReduceContext): boolean {
   if (queuedMessages(ctx.state).length === 0) return false;
+  const receipt = ctx.state.queuedDraftText;
+  if (receipt && queuedMessages(ctx.state).includes(receipt)) {
+    acknowledgeDraftClear(ctx.state, receipt);
+  }
   setQueuedMessages(ctx.state, []);
   note(ctx, "info", "Cleared queued user messages");
   return true;
