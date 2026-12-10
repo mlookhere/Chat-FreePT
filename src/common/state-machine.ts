@@ -434,10 +434,8 @@ function resumeRun(
   event: Extract<UserEvent, { type: "USER_RESUME" }>,
 ): boolean {
   const state = ctx.state;
-  if (state.status !== "paused" && state.status !== "error" && state.status !== "awaiting_user") {
-    return false;
-  }
-  if (state.pendingQueuedUserText) return false;
+  if (!canResumeRun(state)) return false;
+  if (resumeDeferredReply(ctx)) return true;
   if (event.resumeMode === "wait" && state.status === "awaiting_user") {
     state.pauseReason = "No new reply detected. Send your answer in chat, then resume.";
     note(ctx, "info", state.pauseReason);
@@ -473,6 +471,23 @@ function resumeRun(
   note(ctx, "info", "Resumed — re-checking conversation state");
   ctx.effects.push({ do: "reconcile" }, { do: "badge", text: "RUN" });
   return true;
+}
+
+function canResumeRun(state: RunState): boolean {
+  return (
+    !state.pendingQueuedUserText &&
+    (state.status === "paused" || state.status === "error" || state.status === "awaiting_user")
+  );
+}
+
+function resumeDeferredReply(ctx: ReduceContext): boolean {
+  const reply = ctx.state.pendingQueueReply;
+  if (!reply) return false;
+  delete ctx.state.pendingQueueReply;
+  delete ctx.state.pauseReason;
+  delete ctx.state.errorCode;
+  ctx.state.status = "streaming";
+  return completeReply(ctx, { type: "REPLY_COMPLETE", ...reply });
 }
 
 function isRestoredCheckpoint(state: RunState): boolean {
@@ -600,8 +615,7 @@ function restorePendingQueue(state: RunState): void {
 }
 
 function clearPendingQueue(state: RunState): void {
-  delete state.pendingQueuedUserText;
-  delete state.pendingQueueBaselineUserKey;
+  acknowledgeQueue(state);
   delete state.pendingQueueReply;
 }
 
@@ -613,7 +627,7 @@ export function canResolvePendingQueue(state: RunState): boolean {
 
 function resolvePendingQueue(ctx: ReduceContext, delivered: boolean): boolean {
   if (!canResolvePendingQueue(ctx.state)) return false;
-  if (delivered) clearPendingQueue(ctx.state);
+  if (delivered) acknowledgeQueue(ctx.state);
   else restorePendingQueue(ctx.state);
   ctx.state.status = "paused";
   ctx.state.lastLifecycleSignal = "queue-delivery-resolved";
@@ -623,10 +637,27 @@ function resolvePendingQueue(ctx: ReduceContext, delivered: boolean): boolean {
   return true;
 }
 
+function acknowledgeQueue(state: RunState): void {
+  delete state.pendingQueuedUserText;
+  delete state.pendingQueueBaselineUserKey;
+}
+
+function acceptQueueDelivery(ctx: ReduceContext): void {
+  const state = ctx.state;
+  acknowledgeQueue(state);
+  if (state.status === "error" && state.errorCode === "send-failed") {
+    if (resumeDeferredReply(ctx)) return;
+    delete state.pauseReason;
+    delete state.errorCode;
+    state.status = "streaming";
+    ctx.effects.push({ do: "reconcile" });
+  }
+}
+
 function confirmSend(ctx: ReduceContext): boolean {
   const state = ctx.state;
   if (state.status !== "sending" && !state.pendingQueuedUserText) return false;
-  clearPendingQueue(state);
+  acceptQueueDelivery(ctx);
   if (state.status === "sending") state.status = "streaming";
   return true;
 }
@@ -634,15 +665,8 @@ function confirmSend(ctx: ReduceContext): boolean {
 function confirmQueueDelivery(ctx: ReduceContext): boolean {
   const state = ctx.state;
   if (!state.pendingQueuedUserText || !state.pendingQueueBaselineUserKey) return false;
-  const reply = state.pendingQueueReply;
-  clearPendingQueue(state);
   note(ctx, "info", "Queued message delivery verified in chat");
-  if (reply && state.status === "error" && state.errorCode === "send-failed") {
-    delete state.pauseReason;
-    delete state.errorCode;
-    state.status = "streaming";
-    completeReply(ctx, { type: "REPLY_COMPLETE", ...reply });
-  }
+  acceptQueueDelivery(ctx);
   return true;
 }
 

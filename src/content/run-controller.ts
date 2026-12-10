@@ -59,6 +59,7 @@ export class RunController {
   private readonly withComposerAccess: (task: () => Promise<void>) => Promise<void>;
   private persistQueue: Promise<boolean> = Promise.resolve(true);
   private disposed = false;
+  private submissionEpoch = 0;
 
   constructor(
     initial: RunState,
@@ -164,6 +165,9 @@ export class RunController {
     const { state, effects } = reduce(this.state, effectiveEvent, this.settings);
     if (state === this.state) return;
     this.state = state;
+    if (state.status === "inserting" && previous.status !== "inserting") {
+      this.submissionEpoch += 1;
+    }
     this.onDiagnosticEvent({
       kind: "state-transition",
       event: effectiveEvent,
@@ -775,9 +779,15 @@ export class RunController {
     if (!(await this.readyToSubmit())) return;
     if (this.detectMaxLength()) return;
     this.watcher.expectReply();
-    const cancelled = (): boolean => this.disposed || !this.isReplyInProgress();
+    const epoch = this.submissionEpoch;
+    const obsolete = (): boolean => this.disposed || epoch !== this.submissionEpoch;
+    const cancelled = (): boolean => obsolete() || !this.isReplyInProgress();
     const sent = await clickSend(prompt, () => this.watcher.isStreaming(), cancelled);
-    if (cancelled()) return;
+    if (obsolete()) return;
+    if (cancelled()) {
+      if (sent.ok && this.state.pendingQueuedUserText) this.dispatch({ type: "SEND_OK" });
+      return;
+    }
     if (this.detectMaxLength()) return;
     if (!sent.ok) {
       this.watcher.cancelExpectedReply();

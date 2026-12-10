@@ -443,6 +443,30 @@ describe("RunController queue delivery identity", () => {
     controller.dispose();
   });
 
+  it("ignores a delayed Send failure from a previous submission", async () => {
+    vi.useFakeTimers();
+    let finishSend!: (result: { ok: boolean; error?: string }) => void;
+    mocks.clickSend.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSend = resolve;
+        }),
+    );
+    const controller = makeController(streamingState());
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: Continue");
+    await vi.advanceTimersByTimeAsync(100);
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: Continue");
+    await vi.advanceTimersByTimeAsync(100);
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(2);
+    finishSend({ ok: false, error: "old submission" });
+    await flushAsync();
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+
   it("does not acknowledge a prior identical turn or a different new message", () => {
     const controller = uncertainDelivery();
     mocks.lastBoundUserMessage.mockReturnValue({

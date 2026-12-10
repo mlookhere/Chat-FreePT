@@ -763,6 +763,40 @@ describe("queued delivery reservation", () => {
     expect(result.effects).toEqual([]);
   });
 
+  it("preserves a deferred Testing marker through explicit acknowledgment and resume", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const deferred = reduce(
+      sending,
+      { type: "REPLY_COMPLETE", marker: marker("TESTING"), text: "" },
+      settings,
+    ).state;
+    const acknowledged = reduce(
+      deferred,
+      { type: "USER_RESOLVE_QUEUE", delivered: true },
+      settings,
+    ).state;
+    expect(acknowledged.status).toBe("paused");
+    expect(acknowledged.pendingQueueReply?.marker?.status).toBe("TESTING");
+    const resumed = reduce(acknowledged, { type: "USER_RESUME" }, settings);
+    expect(resumed.state.phase).toBe("testing");
+    expect(resumed.state.status).toBe("awaiting_user");
+    expect(resumed.state.pendingQueueReply).toBeUndefined();
+    expect(resumed.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
+  });
+
+  it("processes a deferred reply when native Send confirmation arrives late", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const deferred = reduce(
+      sending,
+      { type: "REPLY_COMPLETE", marker: marker("NEEDS_INPUT"), text: "" },
+      settings,
+    ).state;
+    const confirmed = reduce(deferred, { type: "SEND_OK" }, settings);
+    expect(confirmed.state.status).toBe("awaiting_user");
+    expect(confirmed.state.pendingQueueReply).toBeUndefined();
+    expect(confirmed.state.pendingQueuedUserText).toBeUndefined();
+  });
+
   it("does not dispatch another message while delivery is uncertain", () => {
     const state = { ...reserved(), status: "cooldown" as const };
     const result = reduce(state, { type: "COOLDOWN_ELAPSED" }, settings);
