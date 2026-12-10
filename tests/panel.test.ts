@@ -404,7 +404,9 @@ describe("shared composer focus and clipboard", () => {
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
-    const plus = nativeForm().querySelector<HTMLButtonElement>('[data-testid="composer-plus-btn"]')!;
+    const plus = nativeForm().querySelector<HTMLButtonElement>(
+      '[data-testid="composer-plus-btn"]',
+    )!;
     const click = vi.fn();
     plus.addEventListener("click", click);
     plus.click();

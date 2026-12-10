@@ -87,14 +87,18 @@ describe("panel Ultra Code queue and checkpoint", () => {
     expect(controls.textContent).toContain("Check the release artifact.");
     expect(controls.textContent).toContain("Verify the package.");
 
-    controls.querySelector<HTMLButtonElement>('[data-action="queue-down"][data-index="0"]')?.click();
+    controls
+      .querySelector<HTMLButtonElement>('[data-action="queue-down"][data-index="0"]')
+      ?.click();
     expect(onEvent).toHaveBeenCalledWith({
       type: "USER_MOVE_QUEUE",
       index: 0,
       direction: 1,
     });
 
-    controls.querySelector<HTMLButtonElement>('[data-action="queue-remove"][data-index="1"]')?.click();
+    controls
+      .querySelector<HTMLButtonElement>('[data-action="queue-remove"][data-index="1"]')
+      ?.click();
     expect(onEvent).toHaveBeenCalledWith({ type: "USER_REMOVE_QUEUE", index: 1 });
 
     controls.querySelector<HTMLButtonElement>('[data-action="clearqueue"]')?.click();

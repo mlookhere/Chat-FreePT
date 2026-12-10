@@ -52,7 +52,9 @@ describe("saved conversation recovery", () => {
   it("does not recover a different conversation or an unfinished turn", () => {
     fixture();
     expect(completedCheckpoint("c2")).toBeNull();
-    document.querySelector("[data-talvt-turn-state]")?.setAttribute("data-talvt-turn-state", "running");
+    document
+      .querySelector("[data-talvt-turn-state]")
+      ?.setAttribute("data-talvt-turn-state", "running");
     expect(completedCheckpoint("c1")).toBeNull();
   });
 

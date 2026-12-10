@@ -173,9 +173,7 @@ export class RunController {
     for (const effect of effects) void this.execute(effect);
   }
 
-  private prepareResume(
-    event: Extract<MachineEvent, { type: "USER_RESUME" }>,
-  ): MachineEvent {
+  private prepareResume(event: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
     const lastUserText = event.lastUserText ?? lastUserMessageText();
     const resume = { ...event, ...(lastUserText ? { lastUserText } : {}) };
     if (this.state.status !== "awaiting_user" || this.watcher.isStreaming()) return resume;
@@ -557,9 +555,9 @@ export class RunController {
     const previous = this.state.lastMarker;
     return Boolean(
       marker &&
-        previous &&
-        (previous.status === "NEEDS_INPUT" || previous.status === "TESTING") &&
-        marker.raw === previous.raw,
+      previous &&
+      (previous.status === "NEEDS_INPUT" || previous.status === "TESTING") &&
+      marker.raw === previous.raw,
     );
   }
 
@@ -567,8 +565,7 @@ export class RunController {
     if (message.key === this.state.lastProcessedAssistantKey) return false;
     if (message.key === this.state.replyBaselineAssistantKey) return false;
     return !(
-      this.state.lastLifecycleSignal === "generation-complete" &&
-      this.matchesWaitingMarker(message)
+      this.state.lastLifecycleSignal === "generation-complete" && this.matchesWaitingMarker(message)
     );
   }
 

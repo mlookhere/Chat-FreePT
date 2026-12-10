@@ -157,7 +157,9 @@ export class Panel {
     const sameConversation = this.lastConversationId === state.conversationId;
     this.lastConversationId = state.conversationId;
     const sections = this.panelEl.querySelectorAll<HTMLDetailsElement>("details[open]");
-    const openSections = sameConversation ? Array.from(sections, (el) => el.dataset["section"]) : [];
+    const openSections = sameConversation
+      ? Array.from(sections, (el) => el.dataset["section"])
+      : [];
     const queue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
     const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
     const queueOpen = queueEditor !== null && !queueEditor.classList.contains("cfpt-hidden");
@@ -289,12 +291,16 @@ export class Panel {
       this.stopComposerPropagation(event);
       this.onClick(event);
     });
-    this.overlayHost.addEventListener("pointerdown", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("pointerdown", (event) =>
+      this.stopComposerPropagation(event),
+    );
     this.overlayHost.addEventListener("mousedown", (event) => this.stopComposerPropagation(event));
     this.overlayHost.addEventListener("focusin", (event) => {
       this.stopComposerPropagation(event);
     });
-    this.overlayHost.addEventListener("beforeinput", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("beforeinput", (event) =>
+      this.stopComposerPropagation(event),
+    );
     this.overlayHost.addEventListener("input", (event) => {
       this.stopComposerPropagation(event);
       const field = event.target;
