@@ -74,6 +74,18 @@ describe("RunController durable queue acceptance", () => {
     controller.dispose();
   });
 
+  it("retries native draft clear acknowledgment as the same snapshot", async () => {
+    const controller = makeController({ ...streamingState(), queuedDraftText: "draft" });
+    mocks.saveRun.mockRejectedValueOnce(new Error("temporary storage failure"));
+    expect(
+      await controller.dispatch({ type: "USER_QUEUE_DRAFT_CLEARED", text: "draft" }),
+    ).toBe(true);
+    expect(mocks.saveRun).toHaveBeenCalledTimes(2);
+    expect(mocks.saveRun.mock.calls[0]?.[0]).toBe(mocks.saveRun.mock.calls[1]?.[0]);
+    expect(controller.state.queuedDraftText).toBeUndefined();
+    controller.dispose();
+  });
+
   it("does not report acceptance for a rejected queue event", () => {
     const controller = makeController();
     expect(controller.dispatch({ type: "USER_QUEUE_NEXT", text: "not running" })).toBeUndefined();

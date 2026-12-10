@@ -191,7 +191,10 @@ export class RunController {
     if (previous.status === "cooldown" && state.status !== "cooldown") {
       this.clearCooldownTimer();
     }
-    const persisted = this.persistState(state, event.type === "USER_QUEUE_NEXT");
+    const persisted = this.persistState(
+      state,
+      event.type === "USER_QUEUE_NEXT" || event.type === "USER_QUEUE_DRAFT_CLEARED",
+    );
     this.onChange(state);
     for (const effect of effects) void this.execute(effect);
     return persisted;

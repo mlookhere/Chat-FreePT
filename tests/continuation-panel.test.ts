@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { newRunState } from "../src/common/state-machine";
+import { newRunState, reduce } from "../src/common/state-machine";
+import { DEFAULT_SETTINGS } from "../src/common/types";
 import { Panel, type PanelHooks } from "../src/content/ui/panel";
 import { installChromeMock } from "./chrome-mock";
 
@@ -136,8 +137,13 @@ describe("panel durable queue acceptance", () => {
     expect(input.textContent).toBe("retain this draft");
   });
 
-  it("does not enqueue the same retained draft again after clearing fails", async () => {
-    const onEvent = vi.fn().mockResolvedValue(true);
+  it("retries the durable receipt without duplicating the retained draft", async () => {
+    let state = { ...newRunState("c1", 1), phase: "developing" as const };
+    const onEvent = vi.fn<PanelHooks["onEvent"]>(async (event) => {
+      const result = reduce(state, event, DEFAULT_SETTINGS);
+      state = { ...result.state, phase: "developing" };
+      return true;
+    });
     const input = queueDraft(onEvent);
     const button = controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')!;
     const original = Object.getOwnPropertyDescriptor(document, "execCommand");
@@ -149,16 +155,34 @@ describe("panel durable queue acceptance", () => {
       button.click();
       await Promise.resolve();
       button.click();
-      expect(onEvent).toHaveBeenCalledTimes(1);
+      await Promise.resolve();
+      expect(state.queuedUserTexts).toEqual(["retain this draft"]);
       expect(input.textContent).toBe("retain this draft");
       input.textContent = "a different draft";
       button.click();
       await Promise.resolve();
-      expect(onEvent).toHaveBeenCalledTimes(2);
+      expect(state.queuedUserTexts).toEqual(["retain this draft", "a different draft"]);
     } finally {
       if (original) Object.defineProperty(document, "execCommand", original);
       else Reflect.deleteProperty(document, "execCommand");
     }
+  });
+
+  it("preserves the native draft if a save completes after a run reset", async () => {
+    let resolveSave!: (saved: boolean) => void;
+    const onEvent = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const input = queueDraft(onEvent);
+    controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
+    panel!.render(newRunState("c1", 2));
+    resolveSave(true);
+    await Promise.resolve();
+    expect(input.textContent).toBe("retain this draft");
+    expect(onEvent).toHaveBeenCalledTimes(1);
   });
 
   it("preserves newer edits while a save is pending", async () => {

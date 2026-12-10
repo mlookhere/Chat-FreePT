@@ -333,6 +333,16 @@ function reduceUserEvent(ctx: ReduceContext, event: UserEvent): boolean {
       return sendUserReply(ctx, event);
     case "USER_SET_AUTO_CONTINUE":
       return setAutoContinue(ctx, event.enabled);
+    default:
+      return reduceQueueEvent(ctx, event);
+  }
+}
+
+function reduceQueueEvent(
+  ctx: ReduceContext,
+  event: Extract<UserEvent, { type: `USER_${string}QUEUE${string}` }>,
+): boolean {
+  switch (event.type) {
     case "USER_QUEUE_NEXT":
       return queueNextMessage(ctx, event);
     case "USER_QUEUE_DRAFT_CLEARED":
