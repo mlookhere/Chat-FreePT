@@ -77,9 +77,7 @@ describe("RunController durable queue acceptance", () => {
   it("retries native draft clear acknowledgment as the same snapshot", async () => {
     const controller = makeController({ ...streamingState(), queuedDraftText: "draft" });
     mocks.saveRun.mockRejectedValueOnce(new Error("temporary storage failure"));
-    expect(
-      await controller.dispatch({ type: "USER_QUEUE_DRAFT_CLEARED", text: "draft" }),
-    ).toBe(true);
+    expect(await controller.dispatch({ type: "USER_QUEUE_DRAFT_CLEARED", text: "draft" })).toBe(true);
     expect(mocks.saveRun).toHaveBeenCalledTimes(2);
     expect(mocks.saveRun.mock.calls[0]?.[0]).toBe(mocks.saveRun.mock.calls[1]?.[0]);
     expect(controller.state.queuedDraftText).toBeUndefined();
@@ -137,6 +135,40 @@ describe("RunController persistence before sending", () => {
     expect(controller.state.status).toBe("error");
     expect(controller.state.idea).toBe("retain this project");
     expect(controller.state.pauseReason).toContain("project state was not saved");
+    controller.dispose();
+  });
+});
+
+describe("RunController native project brief", () => {
+  it("preserves the native brief until persistence and aborts if the draft changed", async () => {
+    let releaseSave!: () => void;
+    mocks.saveRun.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        }),
+    );
+    mocks.clearNativeDraft.mockReturnValue(false);
+    const controller = makeController();
+    const draft = {
+      editor: document.createElement("div"),
+      form: document.createElement("form"),
+      text: "native brief",
+      html: "native brief",
+    };
+    controller.dispatch(
+      { type: "USER_START", idea: draft.text, repoMode: "existing", repoName: "owner/project" },
+      draft,
+    );
+    await flushAsync();
+    expect(mocks.clearNativeDraft).not.toHaveBeenCalled();
+    releaseSave();
+    await flushAsync();
+    expect(mocks.clearNativeDraft).toHaveBeenCalledWith(draft);
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    expect(controller.state.idea).toBe("native brief");
+    expect(controller.state.status).toBe("error");
     controller.dispose();
   });
 });

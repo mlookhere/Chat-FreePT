@@ -18,7 +18,7 @@ import {
 } from "./view";
 
 export interface PanelHooks {
-  onEvent: (event: MachineEvent) => Promise<boolean> | void;
+  onEvent: (event: MachineEvent, draft?: NativeDraft) => Promise<boolean> | void;
   getHandoffPrompt: () => string;
   getDiagnosticsStatus?: () => DiagnosticsStatus;
   onDiagnosticsStart?: () => void;
@@ -60,6 +60,7 @@ export class Panel {
   private stopArmed = false;
   private queueSavePending = false;
   private runStartedAt = 0;
+  private savedIdea = "";
   private passive = false;
   private queueSaveStatus = "";
   private mountQueued = false;
@@ -130,6 +131,7 @@ export class Panel {
   render(state: RunState, passive = false): void {
     if (this.disposed) return;
     this.runStartedAt = state.startedAt;
+    this.savedIdea = state.idea;
     this.passive = passive;
     const visualState = passive ? "attention" : launcherState(state);
     this.host.dataset["state"] = visualState;
@@ -150,13 +152,9 @@ export class Panel {
   }
 
   private syncProjectFields(state: RunState): void {
-    const fields = { reponame: state.repo ?? state.repoName, idea: state.idea };
-    for (const [ref, value] of Object.entries(fields)) {
-      const field = this.panelEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-        `[data-ref="${ref}"]`,
-      );
-      if (!field || field === document.activeElement || field.value === value) continue;
-      field.value = value;
+    const field = this.panelEl.querySelector<HTMLInputElement>('[data-ref="reponame"]');
+    if (field && field !== document.activeElement && field.value !== (state.repo ?? state.repoName)) {
+      field.value = state.repo ?? state.repoName;
     }
   }
 
@@ -335,11 +333,11 @@ export class Panel {
 
   private persistProjectDraftField(field: HTMLInputElement | HTMLTextAreaElement): void {
     const ref = field.dataset["ref"];
-    if (ref !== "reponame" && ref !== "idea") return;
+    if (ref !== "reponame") return;
     this.hooks.onEvent({
       type: "USER_UPDATE_DRAFT",
       repoName: this.refValue("reponame"),
-      idea: this.refValue("idea"),
+      idea: this.savedIdea,
     });
   }
 
@@ -466,7 +464,8 @@ export class Panel {
         this.toggle(false);
         break;
       case "start":
-        this.startProject();
+      case "startsaved":
+        this.startProject(target.dataset["action"] === "startsaved");
         break;
       case "startdev":
         this.hooks.onEvent({ type: "USER_START_DEVELOPMENT" });
@@ -551,8 +550,10 @@ export class Panel {
     }
   }
 
-  private startProject(): void {
-    const idea = this.refValue("idea").trim();
+  private startProject(useSaved: boolean): void {
+    if (this.passive) return;
+    const draft = useSaved ? null : captureNativeDraft();
+    const idea = useSaved ? this.savedIdea.trim() : draft?.text.trim();
     const rawRepo = this.refValue("reponame");
     const repo = normalizeRepositoryInput(rawRepo);
     if (!repo) {
@@ -560,13 +561,14 @@ export class Panel {
       if (error) error.textContent = "Enter a valid owner/repo or root GitHub repository URL.";
       return;
     }
-    if (!idea) return;
-    this.hooks.onEvent({
-      type: "USER_START",
-      idea,
-      repoMode: "existing",
-      repoName: repo,
-    });
+    if (!idea) {
+      const error = this.panelEl.querySelector<HTMLElement>('[data-ref="brief-error"]');
+      if (error) error.textContent = "Write a plain-text project brief in chat first.";
+      return;
+    }
+    const event = { type: "USER_START", idea, repoMode: "existing", repoName: repo } as const;
+    if (draft) this.hooks.onEvent(event, draft);
+    else this.hooks.onEvent(event);
   }
 
   private async saveQueuedMessage(): Promise<void> {

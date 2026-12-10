@@ -461,7 +461,7 @@ describe("shared composer focus and clipboard", () => {
 });
 
 describe("persisted conversation context", () => {
-  it("persists and restores the repository and idea draft before planning", () => {
+  it("preserves legacy saved briefs while using the native editor", () => {
     onboardingDone();
     const onEvent = vi.fn();
     const panel = makePanel({ onEvent });
@@ -469,20 +469,16 @@ describe("persisted conversation context", () => {
     panel.toggle(true);
 
     const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
-    if (!repo || !idea) throw new Error("repository setup inputs missing");
-
+    if (!repo) throw new Error("repository setup input missing");
+    expect(overlayHost().querySelector('[data-ref="idea"]')).toBeNull();
     repo.focus();
     repo.value = "owner/persisted";
     repo.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    idea.focus();
-    idea.value = "keep this project idea";
-    idea.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
 
     expect(onEvent).toHaveBeenLastCalledWith({
       type: "USER_UPDATE_DRAFT",
       repoName: "owner/persisted",
-      idea: "keep this project idea",
+      idea: "",
     });
 
     const restored = {
@@ -492,9 +488,9 @@ describe("persisted conversation context", () => {
     };
     panel.render(restored);
     const restoredRepo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const restoredIdea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
     expect(restoredRepo?.value).toBe("owner/persisted");
-    expect(restoredIdea?.value).toBe("keep this project idea");
+    expect(overlayHost().textContent).toContain("Saved brief: keep this project idea");
+    expect(overlayHost().querySelector('[data-action="startsaved"]')).not.toBeNull();
   });
 
   it("shows the latest user message and the complete queued message list", () => {
@@ -531,18 +527,21 @@ describe("conversation repository setup", () => {
     panel.toggle(true);
 
     const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
-    if (!repo || !idea) throw new Error("repository setup inputs missing");
+    const idea = nativeComposer();
+    if (!repo) throw new Error("repository setup input missing");
     repo.value = "https://github.com/Owner/weather-board.git";
-    idea.value = "Build a tiny weather dashboard";
+    idea.textContent = "Build a tiny weather dashboard";
     overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
 
-    expect(onEvent).toHaveBeenCalledWith({
-      type: "USER_START",
-      idea: "Build a tiny weather dashboard",
-      repoMode: "existing",
-      repoName: "Owner/weather-board",
-    });
+    expect(onEvent).toHaveBeenCalledWith(
+      {
+        type: "USER_START",
+        idea: "Build a tiny weather dashboard",
+        repoMode: "existing",
+        repoName: "Owner/weather-board",
+      },
+      expect.objectContaining({ editor: idea, text: "Build a tiny weather dashboard" }),
+    );
   });
 
   it("rejects an invalid repository before starting", () => {
@@ -553,10 +552,10 @@ describe("conversation repository setup", () => {
     panel.toggle(true);
 
     const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
-    if (!repo || !idea) throw new Error("repository setup inputs missing");
+    const idea = nativeComposer();
+    if (!repo) throw new Error("repository setup input missing");
     repo.value = "weather-board";
-    idea.value = "Build it";
+    idea.textContent = "Build it";
     overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
 
     expect(onEvent).not.toHaveBeenCalled();

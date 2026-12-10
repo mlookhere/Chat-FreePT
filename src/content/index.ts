@@ -306,7 +306,7 @@ async function activateComposerPage(): Promise<void> {
   if (contextGuard.invalidated || chatGptPageMode(location.href) !== "composer" || panel) return;
 
   panel = new Panel({
-    onEvent: (event) => controller?.dispatch(event),
+    onEvent: (event, draft) => controller?.dispatch(event, draft),
     getHandoffPrompt: () => (controller ? buildHandoffPrompt(controller.state) : ""),
     getDiagnosticsStatus: () => diagnostics.status,
     onDiagnosticsStart: () => diagnostics.start(),

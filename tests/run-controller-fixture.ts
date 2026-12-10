@@ -3,6 +3,7 @@ import { installChromeMock } from "./chrome-mock";
 
 const mocks = vi.hoisted(() => ({
   insertPrompt: vi.fn(),
+  clearNativeDraft: vi.fn(),
   clickSend: vi.fn(),
   composerIsEmpty: vi.fn(),
   composerMatchesPrompt: vi.fn(),
@@ -59,6 +60,7 @@ vi.mock("../src/content/chat-state", () => ({
 
 vi.mock("../src/content/composer", () => ({
   insertPrompt: mocks.insertPrompt,
+  clearNativeDraft: mocks.clearNativeDraft,
   clickSend: mocks.clickSend,
   composerIsEmpty: mocks.composerIsEmpty,
   composerMatchesPrompt: mocks.composerMatchesPrompt,
@@ -185,6 +187,7 @@ async function flushAsync(): Promise<void> {
 beforeEach(() => {
   installChromeMock();
   mocks.insertPrompt.mockReset().mockResolvedValue({ ok: true, strategy: "test" });
+  mocks.clearNativeDraft.mockReset().mockReturnValue(true);
   mocks.clickSend.mockReset().mockResolvedValue({ ok: true });
   mocks.composerIsEmpty.mockReset().mockReturnValue(true);
   mocks.composerMatchesPrompt.mockReset().mockReturnValue(false);

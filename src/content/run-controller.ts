@@ -13,7 +13,14 @@ import { cooldownRemainingMs, isActive, reduce } from "../common/state-machine";
 import { saveRun } from "../common/storage";
 import type { BgRequest, RunState, Settings } from "../common/types";
 import { subscribeChatState, type ChatStateEvent } from "./chat-state";
-import { clickSend, composerIsEmpty, composerMatchesPrompt, insertPrompt } from "./composer";
+import {
+  clearNativeDraft,
+  clickSend,
+  composerIsEmpty,
+  composerMatchesPrompt,
+  insertPrompt,
+  type NativeDraft,
+} from "./composer";
 import type { ControllerDiagnosticEvent } from "./diagnostics";
 import { isExtensionContextInvalidated } from "./extension-context";
 import { scanPageSignals } from "./page-signals";
@@ -163,7 +170,7 @@ export class RunController {
     }
   }
 
-  dispatch(event: MachineEvent): Promise<boolean> | undefined {
+  dispatch(event: MachineEvent, draft?: NativeDraft): Promise<boolean> | undefined {
     if (this.disposed) return;
     if (event.type === "USER_RESOLVE_QUEUE" && this.watcher.isStreaming()) return;
     if (event.type === "REPLY_COMPLETE") this.reconcileQueueDelivery();
@@ -196,7 +203,7 @@ export class RunController {
       event.type === "USER_QUEUE_NEXT" || event.type === "USER_QUEUE_DRAFT_CLEARED",
     );
     this.onChange(state);
-    for (const effect of effects) void this.execute(effect);
+    for (const effect of effects) void this.execute(effect, draft);
     return persisted;
   }
 
@@ -615,11 +622,11 @@ export class RunController {
     this.observedAssistantSince = 0;
   }
 
-  private async execute(effect: Effect): Promise<void> {
+  private async execute(effect: Effect, draft?: NativeDraft): Promise<void> {
     this.onDiagnosticEvent({ kind: "effect", effect });
     switch (effect.do) {
       case "insertAndSend": {
-        await this.insertAndSend(effect.kind, effect.text);
+        await this.insertAndSend(effect.kind, effect.text, draft);
         break;
       }
       case "startCooldown": {
@@ -702,28 +709,37 @@ export class RunController {
     }
   }
 
-  private async insertAndSend(kind: PromptKind, text?: string): Promise<void> {
+  private async insertAndSend(kind: PromptKind, text?: string, draft?: NativeDraft): Promise<void> {
+    const epoch = this.submissionEpoch;
     const saved = await this.persistQueue;
-    if (this.insertionCancelled()) return;
+    if (this.insertionCancelled() || epoch !== this.submissionEpoch) return;
     if (!saved) {
       this.dispatch({ type: "INSERT_FAIL", detail: "project state was not saved; nothing sent" });
       return;
     }
 
     // The native composer owner guarantees its guard is restored even when this task exits early.
-    await this.withComposerAccess(() => this.performInsertAndSend(kind, text));
+    await this.withComposerAccess(() => this.performInsertAndSend(kind, text, draft, epoch));
   }
 
-  private async performInsertAndSend(kind: PromptKind, text?: string): Promise<void> {
+  private async performInsertAndSend(
+    kind: PromptKind,
+    text: string | undefined,
+    draft: NativeDraft | undefined,
+    epoch: number,
+  ): Promise<void> {
     if (this.detectMaxLength()) return;
     if (!(await this.composerAvailable())) return;
     if (this.detectMaxLength()) return;
+    if (this.insertionCancelled() || epoch !== this.submissionEpoch) return;
+    if (!this.releasePlanDraft(kind, draft)) return;
     const prompt = this.buildPrompt(kind, text);
     if (!(await this.composerDraftSafe(kind, prompt))) return;
     if (this.insertionCancelled()) return;
 
-    const inserted = await insertPrompt(prompt, () => this.insertionCancelled());
-    if (this.insertionCancelled()) return;
+    const cancelled = (): boolean => this.insertionCancelled() || epoch !== this.submissionEpoch;
+    const inserted = await insertPrompt(prompt, cancelled);
+    if (cancelled()) return;
     if (!inserted.ok) {
       this.dispatch({ type: "INSERT_FAIL", detail: inserted.error ?? "unknown" });
       return;
@@ -732,6 +748,15 @@ export class RunController {
     this.dispatch({ type: "INSERT_OK" });
     this.armExpectedReply(kind);
     await this.sendInsertedPrompt(prompt);
+  }
+
+  private releasePlanDraft(kind: PromptKind, draft?: NativeDraft): boolean {
+    if (!draft) return true;
+    if (kind === "plan" && draft.text.trim() === this.state.idea.trim() && clearNativeDraft(draft)) {
+      return true;
+    }
+    this.dispatch({ type: "INSERT_FAIL", detail: "chat draft changed; saved project brief retained" });
+    return false;
   }
 
   private async composerAvailable(): Promise<boolean> {
