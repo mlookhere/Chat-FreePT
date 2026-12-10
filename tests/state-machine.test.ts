@@ -726,6 +726,43 @@ describe("queued delivery reservation", () => {
     expect(result.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
   });
 
+  it("consumes a deferred reply only after positive delivery evidence", () => {
+    const sending = drive(reserved(), [
+      { type: "INSERT_OK" },
+      { type: "REPLY_EXPECTED", baselineUserKey: "turn:previous" },
+    ]).state;
+    const deferred = reduce(
+      sending,
+      { type: "REPLY_COMPLETE", marker: marker("CONTINUE"), text: "", assistantKey: "turn:new" },
+      settings,
+    ).state;
+    expect(deferred.status).toBe("error");
+    expect(deferred.lastProcessedAssistantKey).toBeUndefined();
+    const confirmed = reduce(deferred, { type: "QUEUE_DELIVERY_CONFIRMED" }, settings);
+    expect(confirmed.state.pendingQueueReply).toBeUndefined();
+    expect(confirmed.state.pendingQueuedUserText).toBeUndefined();
+    expect(confirmed.state.lastProcessedAssistantKey).toBe("turn:new");
+    expect(confirmed.state.status).toBe("cooldown");
+    expect(confirmed.effects).toContainEqual({ do: "startCooldown", ms: 1000 });
+  });
+
+  it("preserves an explicit pause when delivery evidence arrives late", () => {
+    const sending = drive(reserved(), [
+      { type: "INSERT_OK" },
+      { type: "REPLY_EXPECTED", baselineUserKey: "turn:previous" },
+    ]).state;
+    const deferred = reduce(
+      sending,
+      { type: "REPLY_COMPLETE", marker: marker("CONTINUE"), text: "" },
+      settings,
+    ).state;
+    const paused = reduce(deferred, { type: "USER_PAUSE" }, settings).state;
+    const result = reduce(paused, { type: "QUEUE_DELIVERY_CONFIRMED" }, settings);
+    expect(result.state.status).toBe("paused");
+    expect(result.state.pendingQueuedUserText).toBeUndefined();
+    expect(result.effects).toEqual([]);
+  });
+
   it("does not dispatch another message while delivery is uncertain", () => {
     const state = { ...reserved(), status: "cooldown" as const };
     const result = reduce(state, { type: "COOLDOWN_ELAPSED" }, settings);

@@ -221,6 +221,7 @@ export function prepareConversationHandoff(
   delete next.cooldownUntil;
   delete next.replyBaselineAssistantKey;
   delete next.pendingQueueBaselineUserKey;
+  delete next.pendingQueueReply;
   delete next.lastProcessedAssistantKey;
   delete next.pauseReason;
   delete next.errorCode;
@@ -393,8 +394,7 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   state.startedAt = ctx.now;
   delete state.queuedUserText;
   delete state.queuedUserTexts;
-  delete state.pendingQueuedUserText;
-  delete state.pendingQueueBaselineUserKey;
+  clearPendingQueue(state);
   delete state.lastLifecycleSignal;
   delete state.errorCode;
   delete state.pauseReason;
@@ -456,11 +456,7 @@ function resumeRun(
     return true;
   }
 
-  if (
-    (state.lastLifecycleSignal === "checkpoint-restored" ||
-      state.lastLifecycleSignal === "queue-delivery-resolved") &&
-    isContinuablePhase(state)
-  ) {
+  if (isRestoredCheckpoint(state) && isContinuablePhase(state)) {
     state.lastLifecycleSignal = "checkpoint-resumed";
     handleContinue(ctx);
     return true;
@@ -477,6 +473,13 @@ function resumeRun(
   note(ctx, "info", "Resumed — re-checking conversation state");
   ctx.effects.push({ do: "reconcile" }, { do: "badge", text: "RUN" });
   return true;
+}
+
+function isRestoredCheckpoint(state: RunState): boolean {
+  return (
+    state.lastLifecycleSignal === "checkpoint-restored" ||
+    state.lastLifecycleSignal === "queue-delivery-resolved"
+  );
 }
 
 function resetRun(ctx: ReduceContext, logText: string): void {
@@ -599,6 +602,7 @@ function restorePendingQueue(state: RunState): void {
 function clearPendingQueue(state: RunState): void {
   delete state.pendingQueuedUserText;
   delete state.pendingQueueBaselineUserKey;
+  delete state.pendingQueueReply;
 }
 
 export function canResolvePendingQueue(state: RunState): boolean {
@@ -627,6 +631,21 @@ function confirmSend(ctx: ReduceContext): boolean {
   return true;
 }
 
+function confirmQueueDelivery(ctx: ReduceContext): boolean {
+  const state = ctx.state;
+  if (!state.pendingQueuedUserText || !state.pendingQueueBaselineUserKey) return false;
+  const reply = state.pendingQueueReply;
+  clearPendingQueue(state);
+  note(ctx, "info", "Queued message delivery verified in chat");
+  if (reply && state.status === "error" && state.errorCode === "send-failed") {
+    delete state.pauseReason;
+    delete state.errorCode;
+    state.status = "streaming";
+    completeReply(ctx, { type: "REPLY_COMPLETE", ...reply });
+  }
+  return true;
+}
+
 function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
   switch (event.type) {
     case "INSERT_OK":
@@ -640,10 +659,7 @@ function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
     case "SEND_OK":
       return confirmSend(ctx);
     case "QUEUE_DELIVERY_CONFIRMED":
-      if (!ctx.state.pendingQueuedUserText || !ctx.state.pendingQueueBaselineUserKey) return false;
-      clearPendingQueue(ctx.state);
-      note(ctx, "info", "Queued message delivery verified in chat");
-      return true;
+      return confirmQueueDelivery(ctx);
     case "SEND_FAIL":
       fail(ctx, "send-failed", `Could not send the message: ${event.detail}`);
       return true;
@@ -701,6 +717,15 @@ function completeReply(
 ): boolean {
   if (!canConsumeReply(ctx.state, event.marker)) return false;
   if (isDuplicateReply(ctx.state, event.assistantKey)) return false;
+  if (ctx.state.pendingQueuedUserText) {
+    ctx.state.pendingQueueReply = {
+      marker: event.marker,
+      text: event.text,
+      assistantKey: event.assistantKey,
+    };
+    fail(ctx, "send-failed", "Queued message delivery is unconfirmed; review the message queue.");
+    return true;
+  }
 
   if (event.assistantKey) ctx.state.lastProcessedAssistantKey = event.assistantKey;
   delete ctx.state.replyBaselineAssistantKey;
@@ -962,10 +987,6 @@ function handlePageSignal(ctx: ReduceContext, signal: PageSignal): void {
 
 function handleReply(ctx: ReduceContext, marker: Marker | null, text: string): void {
   const state = ctx.state;
-  if (state.pendingQueuedUserText) {
-    fail(ctx, "send-failed", "Queued message delivery is unconfirmed; review the message queue.");
-    return;
-  }
   if (!marker) {
     if (state.phase !== "planning" && state.phase !== "developing") {
       state.status = "awaiting_user";

@@ -85,6 +85,8 @@ export interface RunState {
   pendingQueuedUserText?: string;
   /** Stable user turn preceding a reserved queue submission. */
   pendingQueueBaselineUserKey?: string;
+  /** Completed assistant reply retained until the reserved delivery is verified. */
+  pendingQueueReply?: { marker: Marker | null; text: string; assistantKey?: string };
   /** Most recent human-authored project/reply/queued message for the integrated status surface. */
   lastUserText?: string;
   /** Last accepted ChatGPT lifecycle signal used by the durable checkpoint summary. */

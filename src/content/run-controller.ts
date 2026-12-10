@@ -156,6 +156,7 @@ export class RunController {
   dispatch(event: MachineEvent): void {
     if (this.disposed) return;
     if (event.type === "USER_RESOLVE_QUEUE" && this.watcher.isStreaming()) return;
+    if (event.type === "REPLY_COMPLETE") this.reconcileQueueDelivery();
     let effectiveEvent: MachineEvent = event;
     if (event.type === "USER_RESUME") effectiveEvent = this.prepareResume(event);
     const previous = this.state;

@@ -431,6 +431,18 @@ describe("RunController queue delivery identity", () => {
     controller.dispose();
   });
 
+  it("reconciles native delivery before consuming a completed reply", () => {
+    const controller = uncertainDelivery();
+    mocks.lastBoundUserMessage.mockReturnValue({
+      key: "turn:new",
+      text: buildUserReply("queued task", "owner/project"),
+    });
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: Continue");
+    expect(controller.state.pendingQueuedUserText).toBeUndefined();
+    expect(controller.state.status).toBe("cooldown");
+    controller.dispose();
+  });
+
   it("does not acknowledge a prior identical turn or a different new message", () => {
     const controller = uncertainDelivery();
     mocks.lastBoundUserMessage.mockReturnValue({
