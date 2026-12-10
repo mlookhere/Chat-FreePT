@@ -13,7 +13,14 @@ import { cooldownRemainingMs, isActive, reduce } from "../common/state-machine";
 import { saveRun } from "../common/storage";
 import type { BgRequest, RunState, Settings } from "../common/types";
 import { subscribeChatState, type ChatStateEvent } from "./chat-state";
-import { clickSend, composerIsEmpty, composerMatchesPrompt, insertPrompt } from "./composer";
+import {
+  clearNativeDraft,
+  clickSend,
+  composerIsEmpty,
+  composerMatchesPrompt,
+  insertPrompt,
+  type NativeDraft,
+} from "./composer";
 import type { ControllerDiagnosticEvent } from "./diagnostics";
 import { isExtensionContextInvalidated } from "./extension-context";
 import { scanPageSignals } from "./page-signals";
@@ -22,6 +29,7 @@ import { StreamWatcher } from "./stream-watch";
 import {
   completedCheckpoint,
   lastAssistantMessage,
+  lastBoundUserMessage,
   lastMessageRole,
   lastUserMessageText,
   toolCallIndicatorVisible,
@@ -56,8 +64,9 @@ export class RunController {
   private readonly onContextInvalidated: () => void;
   private readonly onDiagnosticEvent: (event: ControllerDiagnosticEvent) => void;
   private readonly withComposerAccess: (task: () => Promise<void>) => Promise<void>;
-  private persistQueue: Promise<void> = Promise.resolve();
+  private persistQueue: Promise<boolean> = Promise.resolve(true);
   private disposed = false;
+  private submissionEpoch = 0;
 
   constructor(
     initial: RunState,
@@ -110,6 +119,7 @@ export class RunController {
     document.addEventListener("visibilitychange", this.onVisibilityResume);
     window.addEventListener("pageshow", this.onPageShow);
     this.runtimeTimer = setInterval(() => this.checkRuntime(), RUNTIME_CHECK_MS);
+    this.dispatch({ type: "RECOVER_UNSUBMITTED_QUEUE" });
     this.repairCooldown();
     this.scheduleInterruptedRecovery();
   }
@@ -138,15 +148,32 @@ export class RunController {
     await this.persistState(this.state);
   }
 
-  private persistState(state: RunState): Promise<void> {
+  private persistState(state: RunState, retry = false): Promise<boolean> {
     this.persistQueue = this.persistQueue
-      .then(() => saveRun(state))
-      .catch((err) => this.handleChromeFailure("state save failed", err));
+      .then(async () => {
+        await this.writeSnapshot(state, retry);
+        return true;
+      })
+      .catch((err) => {
+        this.handleChromeFailure("state save failed", err);
+        return false;
+      });
     return this.persistQueue;
   }
 
-  dispatch(event: MachineEvent): void {
+  private async writeSnapshot(state: RunState, retry: boolean): Promise<void> {
+    try {
+      await saveRun(state);
+    } catch (error) {
+      if (!retry || this.disposed || isExtensionContextInvalidated(error)) throw error;
+      await saveRun(state);
+    }
+  }
+
+  dispatch(event: MachineEvent, draft?: NativeDraft): Promise<boolean> | undefined {
     if (this.disposed) return;
+    if (event.type === "USER_RESOLVE_QUEUE" && this.watcher.isStreaming()) return;
+    if (event.type === "REPLY_COMPLETE") this.reconcileQueueDelivery();
     let effectiveEvent: MachineEvent = event;
     if (event.type === "USER_RESUME") effectiveEvent = this.prepareResume(event);
     const previous = this.state;
@@ -154,6 +181,9 @@ export class RunController {
     const { state, effects } = reduce(this.state, effectiveEvent, this.settings);
     if (state === this.state) return;
     this.state = state;
+    if (state.status === "inserting" && previous.status !== "inserting") {
+      this.submissionEpoch += 1;
+    }
     this.onDiagnosticEvent({
       kind: "state-transition",
       event: effectiveEvent,
@@ -168,14 +198,16 @@ export class RunController {
     if (previous.status === "cooldown" && state.status !== "cooldown") {
       this.clearCooldownTimer();
     }
-    void this.persistState(state);
+    const persisted = this.persistState(
+      state,
+      event.type === "USER_QUEUE_NEXT" || event.type === "USER_QUEUE_DRAFT_CLEARED",
+    );
     this.onChange(state);
-    for (const effect of effects) void this.execute(effect);
+    for (const effect of effects) void this.execute(effect, draft);
+    return persisted;
   }
 
-  private prepareResume(
-    event: Extract<MachineEvent, { type: "USER_RESUME" }>,
-  ): MachineEvent {
+  private prepareResume(event: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
     const lastUserText = event.lastUserText ?? lastUserMessageText();
     const resume = { ...event, ...(lastUserText ? { lastUserText } : {}) };
     if (this.state.status !== "awaiting_user" || this.watcher.isStreaming()) return resume;
@@ -381,6 +413,7 @@ export class RunController {
 
   private checkRuntime(): void {
     if (this.disposed) return;
+    this.reconcileQueueDelivery();
     if (this.state.status === "idle") {
       this.restoreExistingCheckpoint();
       return;
@@ -458,7 +491,19 @@ export class RunController {
     this.dispatch({ type: "PAGE_SIGNAL", signal });
   }
 
+  private reconcileQueueDelivery(): void {
+    const state = this.state;
+    if (!state.pendingQueuedUserText || !state.pendingQueueBaselineUserKey) return;
+    if (state.status === "inserting" || !state.repo) return;
+    const user = lastBoundUserMessage(state.conversationId);
+    if (!user || user.key === state.pendingQueueBaselineUserKey) return;
+    const expected = buildUserReply(state.pendingQueuedUserText, state.repo);
+    if (user.text !== expected) return;
+    this.dispatch({ type: "QUEUE_DELIVERY_CONFIRMED" });
+  }
+
   private reconcileLiveState(now: number): void {
+    this.reconcileQueueDelivery();
     this.reportLiveState();
     if (this.state.status === "cooldown") {
       this.repairCooldown();
@@ -557,9 +602,9 @@ export class RunController {
     const previous = this.state.lastMarker;
     return Boolean(
       marker &&
-        previous &&
-        (previous.status === "NEEDS_INPUT" || previous.status === "TESTING") &&
-        marker.raw === previous.raw,
+      previous &&
+      (previous.status === "NEEDS_INPUT" || previous.status === "TESTING") &&
+      marker.raw === previous.raw,
     );
   }
 
@@ -567,8 +612,7 @@ export class RunController {
     if (message.key === this.state.lastProcessedAssistantKey) return false;
     if (message.key === this.state.replyBaselineAssistantKey) return false;
     return !(
-      this.state.lastLifecycleSignal === "generation-complete" &&
-      this.matchesWaitingMarker(message)
+      this.state.lastLifecycleSignal === "generation-complete" && this.matchesWaitingMarker(message)
     );
   }
 
@@ -578,11 +622,11 @@ export class RunController {
     this.observedAssistantSince = 0;
   }
 
-  private async execute(effect: Effect): Promise<void> {
+  private async execute(effect: Effect, draft?: NativeDraft): Promise<void> {
     this.onDiagnosticEvent({ kind: "effect", effect });
     switch (effect.do) {
       case "insertAndSend": {
-        await this.insertAndSend(effect.kind, effect.text);
+        await this.insertAndSend(effect.kind, effect.text, draft);
         break;
       }
       case "startCooldown": {
@@ -665,31 +709,54 @@ export class RunController {
     }
   }
 
-  private async insertAndSend(kind: PromptKind, text?: string): Promise<void> {
-    if (this.disposed) return;
+  private async insertAndSend(kind: PromptKind, text?: string, draft?: NativeDraft): Promise<void> {
+    const epoch = this.submissionEpoch;
+    const saved = await this.persistQueue;
+    if (this.insertionCancelled() || epoch !== this.submissionEpoch) return;
+    if (!saved) {
+      this.dispatch({ type: "INSERT_FAIL", detail: "project state was not saved; nothing sent" });
+      return;
+    }
 
     // The native composer owner guarantees its guard is restored even when this task exits early.
-    await this.withComposerAccess(() => this.performInsertAndSend(kind, text));
+    await this.withComposerAccess(() => this.performInsertAndSend(kind, text, draft, epoch));
   }
 
-  private async performInsertAndSend(kind: PromptKind, text?: string): Promise<void> {
+  private async performInsertAndSend(
+    kind: PromptKind,
+    text: string | undefined,
+    draft: NativeDraft | undefined,
+    epoch: number,
+  ): Promise<void> {
     if (this.detectMaxLength()) return;
     if (!(await this.composerAvailable())) return;
     if (this.detectMaxLength()) return;
+    if (this.insertionCancelled() || epoch !== this.submissionEpoch) return;
+    if (!this.releasePlanDraft(kind, draft)) return;
     const prompt = this.buildPrompt(kind, text);
     if (!(await this.composerDraftSafe(kind, prompt))) return;
     if (this.insertionCancelled()) return;
 
-    const inserted = await insertPrompt(prompt, () => this.insertionCancelled());
-    if (this.insertionCancelled()) return;
+    const cancelled = (): boolean => this.insertionCancelled() || epoch !== this.submissionEpoch;
+    const inserted = await insertPrompt(prompt, cancelled);
+    if (cancelled()) return;
     if (!inserted.ok) {
       this.dispatch({ type: "INSERT_FAIL", detail: inserted.error ?? "unknown" });
       return;
     }
 
     this.dispatch({ type: "INSERT_OK" });
-    this.armExpectedReply();
+    this.armExpectedReply(kind);
     await this.sendInsertedPrompt(prompt);
+  }
+
+  private releasePlanDraft(kind: PromptKind, draft?: NativeDraft): boolean {
+    if (!draft) return true;
+    if (kind === "plan" && draft.text.trim() === this.state.idea.trim() && clearNativeDraft(draft)) {
+      return true;
+    }
+    this.dispatch({ type: "INSERT_FAIL", detail: "chat draft changed; saved project brief retained" });
+    return false;
   }
 
   private async composerAvailable(): Promise<boolean> {
@@ -724,23 +791,49 @@ export class RunController {
     return false;
   }
 
-  private armExpectedReply(): void {
+  private armExpectedReply(kind: PromptKind): void {
     const baselineAssistantKey = lastAssistantMessage()?.key;
-    this.dispatch(
-      baselineAssistantKey
-        ? { type: "REPLY_EXPECTED", baselineAssistantKey }
-        : { type: "REPLY_EXPECTED" },
-    );
-    this.watcher.expectReply();
+    let baselineUserKey: string | undefined;
+    if (kind === "queued_user_text") {
+      baselineUserKey = lastBoundUserMessage(this.state.conversationId)?.key;
+    }
+    this.dispatch({
+      type: "REPLY_EXPECTED",
+      ...(baselineAssistantKey ? { baselineAssistantKey } : {}),
+      ...(baselineUserKey ? { baselineUserKey } : {}),
+    });
+  }
+
+  private async readyToSubmit(): Promise<boolean> {
+    const saved = await this.persistQueue;
+    if (this.disposed || this.state.status !== "sending") return false;
+    if (!saved) {
+      this.dispatch({
+        type: "INSERT_FAIL",
+        detail: "submission state was not saved; nothing sent",
+      });
+      return false;
+    }
+    return true;
   }
 
   private async sendInsertedPrompt(prompt: string): Promise<void> {
+    if (!(await this.readyToSubmit())) return;
     if (this.detectMaxLength()) return;
-    const cancelled = (): boolean => this.disposed || !this.isReplyInProgress();
+    this.watcher.expectReply();
+    const epoch = this.submissionEpoch;
+    const reservation = this.state.pendingQueuedUserText;
+    const obsolete = (): boolean => this.disposed || epoch !== this.submissionEpoch;
+    const cancelled = (): boolean => obsolete() || !this.isReplyInProgress();
     const sent = await clickSend(prompt, () => this.watcher.isStreaming(), cancelled);
-    if (cancelled()) return;
+    if (obsolete()) return;
+    if (cancelled()) {
+      if (sent.ok && this.state.pendingQueuedUserText) this.dispatch({ type: "SEND_OK" });
+      return;
+    }
     if (this.detectMaxLength()) return;
     if (!sent.ok) {
+      if (reservation && !this.state.pendingQueuedUserText) return;
       this.watcher.cancelExpectedReply();
       this.dispatch({ type: "SEND_FAIL", detail: sent.error ?? "unknown" });
       return;

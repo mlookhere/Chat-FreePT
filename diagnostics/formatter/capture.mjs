@@ -7,9 +7,7 @@ import * as prettier from "prettier";
 const paths = [
   "src/content/run-controller.ts",
   "src/content/ui/panel.ts",
-  "tests/checkpoint-recovery.test.ts",
-  "tests/continuation-panel.test.ts",
-  "tests/panel.test.ts"
+  "tests/run-controller.test.ts"
 ];
 if (prettier.version !== "3.9.6") throw new Error("Unexpected formatter version");
 const root = "artifacts/ci/formatter";

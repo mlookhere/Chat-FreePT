@@ -1,6 +1,7 @@
 import type { MachineEvent } from "../../common/state-machine";
 import { normalizeRepositoryInput } from "../../common/repository";
 import type { RunState } from "../../common/types";
+import { captureNativeDraft, clearNativeDraft, type NativeDraft } from "../composer";
 import type { DiagnosticsStatus } from "../diagnostics";
 import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
@@ -17,7 +18,7 @@ import {
 } from "./view";
 
 export interface PanelHooks {
-  onEvent: (event: MachineEvent) => void;
+  onEvent: (event: MachineEvent, draft?: NativeDraft) => Promise<boolean> | void;
   getHandoffPrompt: () => string;
   getDiagnosticsStatus?: () => DiagnosticsStatus;
   onDiagnosticsStart?: () => void;
@@ -57,6 +58,11 @@ export class Panel {
   private lastViewKey = "";
   private lastConversationId = "";
   private stopArmed = false;
+  private queueSavePending = false;
+  private runStartedAt = 0;
+  private savedIdea = "";
+  private passive = false;
+  private queueSaveStatus = "";
   private mountQueued = false;
   private disposed = false;
   private onboarding = { ...DEFAULT_ONBOARDING };
@@ -124,6 +130,9 @@ export class Panel {
 
   render(state: RunState, passive = false): void {
     if (this.disposed) return;
+    this.runStartedAt = state.startedAt;
+    this.savedIdea = state.idea;
+    this.passive = passive;
     const visualState = passive ? "attention" : launcherState(state);
     this.host.dataset["state"] = visualState;
     this.host.dataset["status"] = state.status;
@@ -143,13 +152,9 @@ export class Panel {
   }
 
   private syncProjectFields(state: RunState): void {
-    const fields = { reponame: state.repo ?? state.repoName, idea: state.idea };
-    for (const [ref, value] of Object.entries(fields)) {
-      const field = this.panelEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-        `[data-ref="${ref}"]`,
-      );
-      if (!field || field === document.activeElement || field.value === value) continue;
-      field.value = value;
+    const field = this.panelEl.querySelector<HTMLInputElement>('[data-ref="reponame"]');
+    if (field && field !== document.activeElement && field.value !== (state.repo ?? state.repoName)) {
+      field.value = state.repo ?? state.repoName;
     }
   }
 
@@ -157,21 +162,19 @@ export class Panel {
     const sameConversation = this.lastConversationId === state.conversationId;
     this.lastConversationId = state.conversationId;
     const sections = this.panelEl.querySelectorAll<HTMLDetailsElement>("details[open]");
-    const openSections = sameConversation ? Array.from(sections, (el) => el.dataset["section"]) : [];
-    const queue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
-    const queueOpen = queueEditor !== null && !queueEditor.classList.contains("cfpt-hidden");
+    const openSections = sameConversation
+      ? Array.from(sections, (el) => el.dataset["section"])
+      : [];
     const active = document.activeElement;
 
     this.panelEl.innerHTML = renderPanelBody(state, passive);
-    if (!sameConversation) return;
+    if (!sameConversation) {
+      this.queueSaveStatus = "";
+      return;
+    }
+    this.setQueueSaveStatus(this.queueSaveStatus);
     for (const section of this.panelEl.querySelectorAll<HTMLDetailsElement>("details")) {
       section.open = openSections.includes(section.dataset["section"]);
-    }
-    const nextQueue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    if (queue && nextQueue) nextQueue.value = queue.value;
-    if (queue && nextQueue && queueOpen) {
-      this.panelEl.querySelector('[data-ref="queue-editor"]')?.classList.remove("cfpt-hidden");
     }
     this.restoreFieldFocus(active);
   }
@@ -289,12 +292,16 @@ export class Panel {
       this.stopComposerPropagation(event);
       this.onClick(event);
     });
-    this.overlayHost.addEventListener("pointerdown", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("pointerdown", (event) =>
+      this.stopComposerPropagation(event),
+    );
     this.overlayHost.addEventListener("mousedown", (event) => this.stopComposerPropagation(event));
     this.overlayHost.addEventListener("focusin", (event) => {
       this.stopComposerPropagation(event);
     });
-    this.overlayHost.addEventListener("beforeinput", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("beforeinput", (event) =>
+      this.stopComposerPropagation(event),
+    );
     this.overlayHost.addEventListener("input", (event) => {
       this.stopComposerPropagation(event);
       const field = event.target;
@@ -326,11 +333,11 @@ export class Panel {
 
   private persistProjectDraftField(field: HTMLInputElement | HTMLTextAreaElement): void {
     const ref = field.dataset["ref"];
-    if (ref !== "reponame" && ref !== "idea") return;
+    if (ref !== "reponame") return;
     this.hooks.onEvent({
       type: "USER_UPDATE_DRAFT",
       repoName: this.refValue("reponame"),
-      idea: this.refValue("idea"),
+      idea: this.savedIdea,
     });
   }
 
@@ -457,7 +464,8 @@ export class Panel {
         this.toggle(false);
         break;
       case "start":
-        this.startProject();
+      case "startsaved":
+        this.startProject(target.dataset["action"] === "startsaved");
         break;
       case "startdev":
         this.hooks.onEvent({ type: "USER_START_DEVELOPMENT" });
@@ -491,14 +499,8 @@ export class Panel {
 
   private onSecondaryAction(target: HTMLElement): void {
     switch (target.dataset["action"]) {
-      case "showqueue":
-        this.showQueueEditor();
-        break;
-      case "hidequeue":
-        this.hideQueueEditor();
-        break;
       case "savequeue":
-        this.saveQueuedMessage();
+        void this.saveQueuedMessage();
         break;
       case "queue-up":
         this.hooks.onEvent({
@@ -523,6 +525,13 @@ export class Panel {
       case "clearqueue":
         this.hooks.onEvent({ type: "USER_CLEAR_QUEUE" });
         break;
+      case "queue-delivered":
+      case "queue-retry":
+        this.hooks.onEvent({
+          type: "USER_RESOLVE_QUEUE",
+          delivered: target.dataset["action"] === "queue-delivered",
+        });
+        break;
       case "setup-open":
         this.showSetupPanel();
         break;
@@ -541,8 +550,10 @@ export class Panel {
     }
   }
 
-  private startProject(): void {
-    const idea = this.refValue("idea").trim();
+  private startProject(useSaved: boolean): void {
+    if (this.passive) return;
+    const draft = useSaved ? null : captureNativeDraft();
+    const idea = useSaved ? this.savedIdea.trim() : draft?.text.trim();
     const rawRepo = this.refValue("reponame");
     const repo = normalizeRepositoryInput(rawRepo);
     if (!repo) {
@@ -550,35 +561,73 @@ export class Panel {
       if (error) error.textContent = "Enter a valid owner/repo or root GitHub repository URL.";
       return;
     }
-    if (!idea) return;
-    this.hooks.onEvent({
-      type: "USER_START",
-      idea,
-      repoMode: "existing",
-      repoName: repo,
-    });
+    if (!idea) {
+      const error = this.panelEl.querySelector<HTMLElement>('[data-ref="brief-error"]');
+      if (error) error.textContent = "Write a plain-text project brief in chat first.";
+      return;
+    }
+    const event = { type: "USER_START", idea, repoMode: "existing", repoName: repo } as const;
+    if (draft) this.hooks.onEvent(event, draft);
+    else this.hooks.onEvent(event);
   }
 
-  private showQueueEditor(): void {
-    const editor = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-editor"]');
-    editor?.classList.remove("cfpt-hidden");
-    const section = editor?.closest("details");
-    if (section instanceof HTMLDetailsElement) section.open = true;
-    this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')?.focus();
+  private async saveQueuedMessage(): Promise<void> {
+    if (this.queueSavePending || this.passive) return;
+    const draft = captureNativeDraft();
+    if (!draft) {
+      this.setQueueSaveStatus("Enter plain text in chat. Send attachments directly in chat.");
+      return;
+    }
+    const conversationId = this.lastConversationId;
+    const startedAt = this.runStartedAt;
+    this.queueSavePending = true;
+    this.setQueueSaveStatus("Saving…");
+    try {
+      const saved = await this.hooks.onEvent({
+        type: "USER_QUEUE_NEXT",
+        text: draft.text.trim(),
+        nativeDraft: true,
+      });
+      if (!this.isCurrentRun(conversationId, startedAt)) return;
+      this.finishQueueSave(saved === true, draft);
+    } catch {
+      if (this.isCurrentRun(conversationId, startedAt)) {
+        this.finishQueueSave(false, draft);
+      }
+    } finally {
+      this.queueSavePending = false;
+    }
   }
 
-  private hideQueueEditor(): void {
-    const editor = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-editor"]');
-    editor?.classList.add("cfpt-hidden");
+  private isCurrentRun(conversationId: string, startedAt: number): boolean {
+    return (
+      !this.disposed &&
+      !this.passive &&
+      conversationId === this.lastConversationId &&
+      startedAt === this.runStartedAt
+    );
   }
 
-  private saveQueuedMessage(): void {
-    const input = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    const text = input?.value.trim() ?? "";
-    if (!text) return;
-    if (input) input.value = "";
-    this.hideQueueEditor();
-    this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text });
+  private finishQueueSave(saved: boolean, draft: NativeDraft): void {
+    if (!saved) {
+      this.setQueueSaveStatus("Save not confirmed. Check the queue before trying again.");
+      return;
+    }
+    const cleared = clearNativeDraft(draft);
+    if (cleared) {
+      this.hooks.onEvent({ type: "USER_QUEUE_DRAFT_CLEARED", text: draft.text.trim() });
+    }
+    this.setQueueSaveStatus(
+      cleared
+        ? "Message queued."
+        : "Message queued. Draft preserved; queue again to retry clearing, not resend.",
+    );
+  }
+
+  private setQueueSaveStatus(message: string): void {
+    this.queueSaveStatus = message;
+    const status = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-save-status"]');
+    if (status) status.textContent = message;
   }
 
   private stopRun(target: HTMLElement): void {
