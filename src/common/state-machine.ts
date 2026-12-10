@@ -26,7 +26,7 @@ export type MachineEvent =
   | { type: "USER_CLEAR_QUEUE" }
   | { type: "USER_RESOLVE_QUEUE"; delivered: boolean }
   | { type: "INSERT_OK" }
-  | { type: "INSERT_FAIL"; detail: string }
+  | { type: "INSERT_FAIL"; detail: string; retryInitialPlan?: boolean }
   | { type: "SEND_OK" }
   | { type: "SEND_FAIL"; detail: string }
   | { type: "REPLY_EXPECTED"; baselineAssistantKey?: string; baselineUserKey?: string }
@@ -220,6 +220,7 @@ export function prepareConversationHandoff(
       { at: now, kind: "info" as const, text: "Conversation full — continuing in a new chat" },
     ].slice(-MAX_LOG),
   };
+  delete next.initialPlanPending;
   delete next.handoffStarted;
   delete next.cooldownUntil;
   delete next.replyBaselineAssistantKey;
@@ -403,6 +404,7 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   state.phase = "planning";
   state.status = "inserting";
   state.idea = event.idea;
+  state.initialPlanPending = true;
   state.lastUserText = event.idea.trim();
   state.autoSends = 0;
   state.nudges = 0;
@@ -453,6 +455,7 @@ function resumeRun(
   const state = ctx.state;
   if (!canResumeRun(state)) return false;
   if (resumeDeferredReply(ctx)) return true;
+  if (state.initialPlanPending) return resumeInitialPlan(ctx, event.resumeMode);
   if (event.resumeMode === "wait" && state.status === "awaiting_user") {
     state.pauseReason = "No new reply detected. Send your answer in chat, then resume.";
     note(ctx, "info", state.pauseReason);
@@ -487,6 +490,21 @@ function resumeRun(
   state.status = "streaming";
   note(ctx, "info", "Resumed — re-checking conversation state");
   ctx.effects.push({ do: "reconcile" }, { do: "badge", text: "RUN" });
+  return true;
+}
+
+function resumeInitialPlan(
+  ctx: ReduceContext,
+  mode: Extract<UserEvent, { type: "USER_RESUME" }>["resumeMode"],
+): boolean {
+  const state = ctx.state;
+  if (mode === "wait" || state.phase !== "planning") return false;
+  state.status = "inserting";
+  state.lastUserText = state.idea.trim();
+  delete state.pauseReason;
+  delete state.errorCode;
+  note(ctx, "info", "Retrying the saved initial planning prompt");
+  ctx.effects.push({ do: "insertAndSend", kind: "plan" }, { do: "badge", text: "RUN" });
   return true;
 }
 
@@ -549,6 +567,7 @@ function sendUserReply(ctx: ReduceContext, event: UserReplyEvent): boolean {
   state.status = "inserting";
   state.nudges = 0;
   state.lastUserText = event.text.trim();
+  delete state.initialPlanPending;
   delete state.pauseReason;
   delete state.errorCode;
   note(ctx, "send", "Sending your reply");
@@ -706,8 +725,10 @@ function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
     case "INSERT_OK":
       if (ctx.state.status !== "inserting") return false;
       ctx.state.status = "sending";
+      delete ctx.state.initialPlanPending;
       return true;
     case "INSERT_FAIL":
+      if (event.retryInitialPlan) ctx.state.initialPlanPending = true;
       restorePendingQueue(ctx.state);
       fail(ctx, "composer-insert-failed", `Could not write into the composer: ${event.detail}`);
       return true;
@@ -761,6 +782,7 @@ function startStream(ctx: ReduceContext): boolean {
   if (ctx.state.phase === "testing") ctx.state.phase = "developing";
   ctx.state.status = "streaming";
   ctx.state.lastLifecycleSignal = "generation-start";
+  delete ctx.state.initialPlanPending;
   delete ctx.state.pauseReason;
   delete ctx.state.errorCode;
   return true;
@@ -784,6 +806,7 @@ function completeReply(
 
   if (event.assistantKey) ctx.state.lastProcessedAssistantKey = event.assistantKey;
   delete ctx.state.replyBaselineAssistantKey;
+  delete ctx.state.initialPlanPending;
   ctx.state.lastLifecycleSignal = "generation-complete";
   ctx.state.repliesSinceContract += 1;
   handleReply(ctx, event.marker, event.text);
@@ -946,6 +969,7 @@ function startConversationHandoff(ctx: ReduceContext): boolean {
   const state = ctx.state;
   if (!state.handoffPending || !state.repo || !isContinuablePhase(state)) return false;
   state.handoffPending = false;
+  delete state.initialPlanPending;
   state.status = "inserting";
   state.autoContinueEnabled = true;
   state.lastLifecycleSignal = "conversation-handoff-started";

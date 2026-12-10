@@ -66,6 +66,8 @@ export interface RunState {
   phase: Phase;
   status: RunStatus;
   idea: string;
+  /** Initial plan has not reached the durable pre-send boundary. */
+  initialPlanPending?: true;
   repoMode: RepoMode;
   /** Legacy repository input retained for v1 persisted-run compatibility. */
   repoName: string;

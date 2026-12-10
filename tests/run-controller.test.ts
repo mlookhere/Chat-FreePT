@@ -175,6 +175,106 @@ describe("RunController native project brief", () => {
   });
 });
 
+describe("RunController initial planning recovery", () => {
+  const start = {
+    type: "USER_START",
+    idea: "saved project brief",
+    repoMode: "existing",
+    repoName: "owner/project",
+  } as const;
+
+  it("retries a confirmed insertion failure with the saved brief", async () => {
+    mocks.insertPrompt.mockResolvedValueOnce({ ok: false, error: "editor unavailable" });
+    const controller = makeController();
+    controller.dispatch(start);
+    await flushAsync();
+    expect(controller.state.initialPlanPending).toBe(true);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(mocks.insertPrompt.mock.calls[1]?.[0]).toBe(mocks.insertPrompt.mock.calls[0]?.[0]);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(controller.state.initialPlanPending).toBeUndefined();
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+
+  it("retries after the final pre-send checkpoint fails to persist", async () => {
+    mocks.saveRun.mockResolvedValueOnce(undefined);
+    mocks.saveRun.mockRejectedValueOnce(new Error("storage unavailable"));
+    mocks.saveRun.mockRejectedValueOnce(new Error("storage unavailable"));
+    const controller = makeController();
+    controller.dispatch(start);
+    await flushAsync();
+    expect(controller.state.initialPlanPending).toBe(true);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+
+  it("does not replay an initial plan when send delivery is uncertain", async () => {
+    mocks.clickSend.mockResolvedValueOnce({ ok: false, error: "confirmation timeout" });
+    const controller = makeController();
+    controller.dispatch(start);
+    await flushAsync();
+    expect(controller.state.initialPlanPending).toBeUndefined();
+    expect(controller.state.status).toBe("error");
+
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(mocks.insertPrompt).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("clears a matching native brief only after explicit retry acceptance", async () => {
+    const controller = makeController();
+    const draft = {
+      editor: document.createElement("div"),
+      form: document.createElement("form"),
+      text: start.idea,
+      html: start.idea,
+    };
+    mocks.clearNativeDraft.mockReturnValueOnce(false);
+    controller.dispatch(start, draft);
+    await flushAsync();
+    expect(controller.state.status).toBe("error");
+    mocks.captureNativeDraft.mockReturnValue(draft);
+
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(mocks.clearNativeDraft).toHaveBeenCalledTimes(2);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+
+  it("leaves an unsubmitted reloaded plan paused until explicit resume", async () => {
+    const initial = makeController();
+    initial.dispatch(start);
+    const snapshot = initial.state;
+    initial.dispose();
+    const controller = makeController(snapshot);
+    await flushAsync();
+    expect(controller.state.status).toBe("paused");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    watcher().streaming = true;
+    controller.dispatch({ type: "USER_RESUME" });
+    expect(controller.state.status).toBe("paused");
+    watcher().streaming = false;
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+});
+
 describe("RunController pre-submit persistence", () => {
   function startPlanning(controller: Controller): void {
     controller.dispatch({

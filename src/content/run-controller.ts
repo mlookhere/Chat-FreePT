@@ -14,6 +14,7 @@ import { saveRun } from "../common/storage";
 import type { BgRequest, RunState, Settings } from "../common/types";
 import { subscribeChatState, type ChatStateEvent } from "./chat-state";
 import {
+  captureNativeDraft,
   clearNativeDraft,
   clickSend,
   composerIsEmpty,
@@ -120,6 +121,9 @@ export class RunController {
     window.addEventListener("pageshow", this.onPageShow);
     this.runtimeTimer = setInterval(() => this.checkRuntime(), RUNTIME_CHECK_MS);
     this.dispatch({ type: "RECOVER_UNSUBMITTED_QUEUE" });
+    if (this.state.status === "inserting" && this.state.initialPlanPending) {
+      this.dispatch({ type: "USER_PAUSE" });
+    }
     this.repairCooldown();
     this.scheduleInterruptedRecovery();
   }
@@ -175,7 +179,10 @@ export class RunController {
     if (event.type === "USER_RESOLVE_QUEUE" && this.watcher.isStreaming()) return;
     if (event.type === "REPLY_COMPLETE") this.reconcileQueueDelivery();
     let effectiveEvent: MachineEvent = event;
-    if (event.type === "USER_RESUME") effectiveEvent = this.prepareResume(event);
+    if (event.type === "USER_RESUME") {
+      effectiveEvent = this.prepareResume(event);
+      if (this.state.initialPlanPending) draft = this.savedPlanDraft();
+    }
     const previous = this.state;
     this.onDiagnosticEvent({ kind: "machine-event", event: effectiveEvent });
     const { state, effects } = reduce(this.state, effectiveEvent, this.settings);
@@ -208,6 +215,11 @@ export class RunController {
   }
 
   private prepareResume(event: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
+    if (this.state.initialPlanPending) {
+      return this.watcher.isStreaming() || toolCallIndicatorVisible()
+        ? { ...event, resumeMode: "wait" }
+        : event;
+    }
     const lastUserText = event.lastUserText ?? lastUserMessageText();
     const resume = { ...event, ...(lastUserText ? { lastUserText } : {}) };
     if (this.state.status !== "awaiting_user" || this.watcher.isStreaming()) return resume;
@@ -218,6 +230,11 @@ export class RunController {
       return { ...resume, resumeMode: "continue" };
     }
     return { ...resume, resumeMode: "wait" };
+  }
+
+  private savedPlanDraft(): NativeDraft | undefined {
+    const draft = captureNativeDraft();
+    return draft?.text.trim() === this.state.idea.trim() ? draft : undefined;
   }
 
   /** Re-derive the machine's position from the live DOM (resume, reload, manual resume). */
@@ -747,7 +764,7 @@ export class RunController {
 
     this.dispatch({ type: "INSERT_OK" });
     this.armExpectedReply(kind);
-    await this.sendInsertedPrompt(prompt);
+    await this.sendInsertedPrompt(prompt, kind, epoch);
   }
 
   private releasePlanDraft(kind: PromptKind, draft?: NativeDraft): boolean {
@@ -811,24 +828,26 @@ export class RunController {
     });
   }
 
-  private async readyToSubmit(): Promise<boolean> {
+  private async readyToSubmit(kind: PromptKind, epoch: number): Promise<boolean> {
     const saved = await this.persistQueue;
-    if (this.disposed || this.state.status !== "sending") return false;
+    if (this.disposed || epoch !== this.submissionEpoch || this.state.status !== "sending") {
+      return false;
+    }
     if (!saved) {
       this.dispatch({
         type: "INSERT_FAIL",
         detail: "submission state was not saved; nothing sent",
+        retryInitialPlan: kind === "plan",
       });
       return false;
     }
     return true;
   }
 
-  private async sendInsertedPrompt(prompt: string): Promise<void> {
-    if (!(await this.readyToSubmit())) return;
+  private async sendInsertedPrompt(prompt: string, kind: PromptKind, epoch: number): Promise<void> {
+    if (!(await this.readyToSubmit(kind, epoch))) return;
     if (this.detectMaxLength()) return;
     this.watcher.expectReply();
-    const epoch = this.submissionEpoch;
     const reservation = this.state.pendingQueuedUserText;
     const obsolete = (): boolean => this.disposed || epoch !== this.submissionEpoch;
     const cancelled = (): boolean => obsolete() || !this.isReplyInProgress();
