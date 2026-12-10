@@ -50,4 +50,47 @@ describe("network marker extraction", () => {
   it("does not invent a marker for a markerless response", () => {
     expect(extractNetworkMarker('data: {"text":"ordinary reply"}\n\ndata: [DONE]')).toBeNull();
   });
+
+  function sse(...frames: unknown[]): string {
+    return frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("") + "data: [DONE]";
+  }
+
+  function snapshot(text: string, role = "assistant", channel = "final") {
+    return {
+      message: {
+        author: { role },
+        recipient: "all",
+        channel,
+        content: { content_type: "text", parts: [text] },
+      },
+    };
+  }
+
+  it("reassembles explicit assistant text append patches split across SSE records", () => {
+    const raw = sse(
+      snapshot("Done.\nCHATFREEPT_STA"),
+      { p: "/message/content/parts/0", o: "append", v: "TUS: Needs " },
+      { p: "/message/content/parts/0", o: "append", v: "input\nV: 1\nNOTE: choose" },
+    );
+    expect(extractNetworkMarker(raw)?.status).toBe("NEEDS_INPUT");
+    expect(extractNetworkMarker(raw)?.note).toBe("choose");
+  });
+
+  it("ignores protocol examples inside tool and non-final assistant messages", () => {
+    const example = "CHATFREEPT_STATUS: Complete\nV: 1";
+    expect(extractNetworkMarker(sse(snapshot(example, "tool")))).toBeNull();
+    expect(extractNetworkMarker(sse(snapshot(example, "assistant", "analysis")))).toBeNull();
+    expect(extractNetworkMarker(sse({ tool_result: { text: example } }))).toBeNull();
+  });
+
+  it("does not replay a marker from a superseded assistant snapshot", () => {
+    const raw = sse(snapshot("CHATFREEPT_STATUS: Continue"), snapshot("No checkpoint."));
+    expect(extractNetworkMarker(raw)).toBeNull();
+  });
+
+  it("does not attach unassociated append patches to legacy or tool text", () => {
+    const patch = { p: "/message/content/parts/0", o: "append", v: "TUS: Complete" };
+    expect(extractNetworkMarker(sse({ text: "CHATFREEPT_STA" }, patch))).toBeNull();
+    expect(extractNetworkMarker(sse(snapshot("CHATFREEPT_STA", "tool"), patch))).toBeNull();
+  });
 });

@@ -3,48 +3,72 @@ import type { Marker } from "../common/types";
 
 export type NetworkMarker = Marker & { text: string };
 
-function collectStrings(value: unknown, out: string[]): void {
-  if (typeof value === "string") {
-    out.push(value);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) collectStrings(item, out);
-    return;
-  }
-  if (!value || typeof value !== "object") return;
-  for (const item of Object.values(value as Record<string, unknown>)) collectStrings(item, out);
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
-function protocolCandidateText(raw: string): string {
-  const pieces: string[] = [raw, raw.replace(/\\n/g, "\n").replace(/\\"/g, '"')];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("data:")) continue;
-    const body = trimmed.slice(5).trim();
-    if (!body || body === "[DONE]") continue;
-    try {
-      const parsed = JSON.parse(body) as unknown;
-      const strings: string[] = [];
-      collectStrings(parsed, strings);
-      if (strings.length > 0) pieces.push(strings.join(""));
-    } catch {
-      // Streams can contain non-JSON control lines; raw text is still checked below.
+function decode(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function assistantText(message: Record<string, unknown>): string | undefined {
+  if (record(message["author"])?.["role"] !== "assistant") return undefined;
+  if (message["recipient"] !== undefined && message["recipient"] !== "all") return undefined;
+  if (message["channel"] !== undefined && message["channel"] !== "final") return undefined;
+  const content = record(message["content"]);
+  const parts = content?.["parts"];
+  if (content?.["content_type"] !== "text" || !Array.isArray(parts)) return undefined;
+  return parts.every((part) => typeof part === "string") ? parts.join("") : undefined;
+}
+
+function responseRecords(raw: string): unknown[] {
+  const value = decode(raw);
+  if (value !== undefined) return [value];
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => line.trimStart().startsWith("data:"))
+    .map((line) => decode(line.trimStart().slice(5).trim()));
+}
+
+function candidateText(raw: string): string {
+  let text = "";
+  let assistant = false;
+  for (const value of responseRecords(raw)) {
+    const frame = record(value);
+    if (!frame) continue;
+    const message = record(frame["message"]) ?? record(record(frame["v"])?.["message"]);
+    if (message) {
+      const snapshot = assistantText(message);
+      assistant = snapshot !== undefined;
+      text = snapshot ?? "";
+      continue;
+    }
+    // Retain the narrow legacy text-only envelope; never recursively inspect tool data.
+    if (Object.keys(frame).length === 1 && typeof frame["text"] === "string") {
+      text = frame["text"];
+      assistant = false;
+      continue;
+    }
+    if (
+      assistant &&
+      frame["p"] === "/message/content/parts/0" &&
+      frame["o"] === "append" &&
+      typeof frame["v"] === "string"
+    ) {
+      text += frame["v"];
     }
   }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    const strings: string[] = [];
-    collectStrings(parsed, strings);
-    if (strings.length > 0) pieces.push(strings.join(""));
-  } catch {
-    // Most conversation responses are streamed rather than one JSON document.
-  }
-  return pieces.join("\n");
+  return text;
 }
 
-/** Decode the existing network candidates with the same grammar as native transcript markers. */
+/** Parse recognized assistant text only; unknown wire formats defer to the transcript. */
 export function extractNetworkMarker(raw: string): NetworkMarker | null {
-  const marker = parseMarker(protocolCandidateText(raw));
+  const marker = parseMarker(candidateText(raw));
   return marker ? { ...marker, text: formatMarker(marker) } : null;
 }
