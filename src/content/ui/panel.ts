@@ -1,7 +1,7 @@
 import type { MachineEvent } from "../../common/state-machine";
 import { normalizeRepositoryInput } from "../../common/repository";
 import type { RunState } from "../../common/types";
-import { captureNativeDraft, clearNativeDraft, type NativeDraft } from "../composer";
+import { captureNativeDraft, clearNativeDraft, sameNativeDraft, type NativeDraft } from "../composer";
 import type { DiagnosticsStatus } from "../diagnostics";
 import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
@@ -59,6 +59,8 @@ export class Panel {
   private lastConversationId = "";
   private stopArmed = false;
   private queueSavePending = false;
+  private queuedDraft: NativeDraft | null = null;
+  private queueSaveStatus = "";
   private mountQueued = false;
   private disposed = false;
   private onboarding = { ...DEFAULT_ONBOARDING };
@@ -165,7 +167,12 @@ export class Panel {
     const active = document.activeElement;
 
     this.panelEl.innerHTML = renderPanelBody(state, passive);
-    if (!sameConversation) return;
+    if (!sameConversation) {
+      this.queuedDraft = null;
+      this.queueSaveStatus = "";
+      return;
+    }
+    this.setQueueSaveStatus(this.queueSaveStatus);
     for (const section of this.panelEl.querySelectorAll<HTMLDetailsElement>("details")) {
       section.open = openSections.includes(section.dataset["section"]);
     }
@@ -567,6 +574,11 @@ export class Panel {
       this.setQueueSaveStatus("Enter plain text in chat. Send attachments directly in chat.");
       return;
     }
+    if (this.queuedDraft && sameNativeDraft(this.queuedDraft, draft)) {
+      this.finishQueueSave(true, draft);
+      return;
+    }
+    this.queuedDraft = null;
     const conversationId = this.lastConversationId;
     this.queueSavePending = true;
     this.setQueueSaveStatus("Saving…");
@@ -588,14 +600,17 @@ export class Panel {
       this.setQueueSaveStatus("Save not confirmed. Check the queue before trying again.");
       return;
     }
+    const cleared = clearNativeDraft(draft);
+    this.queuedDraft = cleared ? null : draft;
     this.setQueueSaveStatus(
-      clearNativeDraft(draft)
+      cleared
         ? "Message queued."
-        : "Message queued. Chat draft was preserved; review it before sending or queueing again.",
+        : "Message queued. Draft preserved; queue again to retry clearing, not resend.",
     );
   }
 
   private setQueueSaveStatus(message: string): void {
+    this.queueSaveStatus = message;
     const status = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-save-status"]');
     if (status) status.textContent = message;
   }

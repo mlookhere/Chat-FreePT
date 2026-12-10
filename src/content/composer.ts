@@ -92,11 +92,14 @@ export function captureNativeDraft(): NativeDraft | null {
   return { editor, form, text, html: editor.innerHTML };
 }
 
+export function sameNativeDraft(a: NativeDraft, b: NativeDraft): boolean {
+  return a.editor === b.editor && a.form === b.form && a.text === b.text && a.html === b.html;
+}
+
 /** Never clear a replacement editor, new edits, or newly attached files. */
 export function clearNativeDraft(draft: NativeDraft): boolean {
   const current = captureNativeDraft();
-  if (!current || current.editor !== draft.editor || current.form !== draft.form) return false;
-  if (current.text !== draft.text || current.html !== draft.html) return false;
+  if (!current || !sameNativeDraft(current, draft)) return false;
   const selection = window.getSelection();
   if (!selection) return false;
   try {

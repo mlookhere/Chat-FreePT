@@ -20,7 +20,10 @@ function fixture(): void {
   `;
 }
 
-function makePanel(onEvent = vi.fn()): { panel: Panel; onEvent: ReturnType<typeof vi.fn> } {
+function makePanel(onEvent: PanelHooks["onEvent"] = vi.fn<PanelHooks["onEvent"]>()): {
+  panel: Panel;
+  onEvent: PanelHooks["onEvent"];
+} {
   const hooks: PanelHooks = {
     onEvent,
     getHandoffPrompt: vi.fn(() => "handoff"),
@@ -71,7 +74,7 @@ describe("panel continuation controls", () => {
 });
 
 describe("panel durable queue acceptance", () => {
-  function queueDraft(onEvent: ReturnType<typeof vi.fn>): HTMLElement {
+  function queueDraft(onEvent: PanelHooks["onEvent"]): HTMLElement {
     const { panel: current } = makePanel(onEvent);
     current.render({ ...newRunState("c1", 1), phase: "developing", status: "streaming" });
     const input = document.getElementById("prompt-textarea")!;
@@ -126,6 +129,31 @@ describe("panel durable queue acceptance", () => {
     controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
     expect(onEvent).not.toHaveBeenCalled();
     expect(input.textContent).toBe("retain this draft");
+  });
+
+  it("does not enqueue the same retained draft again after clearing fails", async () => {
+    const onEvent = vi.fn().mockResolvedValue(true);
+    const input = queueDraft(onEvent);
+    const button = controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')!;
+    const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: vi.fn(() => false),
+    });
+    try {
+      button.click();
+      await Promise.resolve();
+      button.click();
+      expect(onEvent).toHaveBeenCalledTimes(1);
+      expect(input.textContent).toBe("retain this draft");
+      input.textContent = "a different draft";
+      button.click();
+      await Promise.resolve();
+      expect(onEvent).toHaveBeenCalledTimes(2);
+    } finally {
+      if (original) Object.defineProperty(document, "execCommand", original);
+      else Reflect.deleteProperty(document, "execCommand");
+    }
   });
 
   it("preserves newer edits while a save is pending", async () => {
