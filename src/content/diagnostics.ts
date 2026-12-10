@@ -465,6 +465,9 @@ function sanitizeRunState(run: RunState | null): unknown {
     errorCode: run.errorCode,
     autoContinueEnabled: run.autoContinueEnabled,
     queuedUserText: run.queuedUserText ? summarizeString(run.queuedUserText) : undefined,
+    pendingQueuedUserText: run.pendingQueuedUserText
+      ? summarizeString(run.pendingQueuedUserText)
+      : undefined,
     autoSends: run.autoSends,
     nudges: run.nudges,
     repliesSinceContract: run.repliesSinceContract,

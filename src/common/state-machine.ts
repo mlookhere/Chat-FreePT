@@ -375,6 +375,7 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   state.startedAt = ctx.now;
   delete state.queuedUserText;
   delete state.queuedUserTexts;
+  delete state.pendingQueuedUserText;
   delete state.lastLifecycleSignal;
   delete state.errorCode;
   delete state.pauseReason;
@@ -401,6 +402,7 @@ function startDevelopment(ctx: ReduceContext): boolean {
 
 function pauseRun(ctx: ReduceContext): boolean {
   if (ctx.state.status === "paused") return false;
+  if (ctx.state.status === "inserting") restorePendingQueue(ctx.state);
   ctx.state.status = "paused";
   ctx.state.pauseReason = "Paused by you";
   note(ctx, "info", "Paused");
@@ -563,6 +565,20 @@ function clearQueuedMessages(ctx: ReduceContext): boolean {
   return true;
 }
 
+function restorePendingQueue(state: RunState): void {
+  if (!state.pendingQueuedUserText) return;
+  setQueuedMessages(state, [state.pendingQueuedUserText, ...queuedMessages(state)]);
+  delete state.pendingQueuedUserText;
+}
+
+function confirmSend(ctx: ReduceContext): boolean {
+  const state = ctx.state;
+  if (state.status !== "sending" && !state.pendingQueuedUserText) return false;
+  delete state.pendingQueuedUserText;
+  if (state.status === "sending") state.status = "streaming";
+  return true;
+}
+
 function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
   switch (event.type) {
     case "INSERT_OK":
@@ -570,12 +586,11 @@ function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
       ctx.state.status = "sending";
       return true;
     case "INSERT_FAIL":
+      restorePendingQueue(ctx.state);
       fail(ctx, "composer-insert-failed", `Could not write into the composer: ${event.detail}`);
       return true;
     case "SEND_OK":
-      if (ctx.state.status !== "sending") return false;
-      ctx.state.status = "streaming";
-      return true;
+      return confirmSend(ctx);
     case "SEND_FAIL":
       fail(ctx, "send-failed", `Could not send the message: ${event.detail}`);
       return true;
@@ -822,11 +837,16 @@ function recoverInterruptedRun(ctx: ReduceContext): boolean {
 function finishCooldown(ctx: ReduceContext): boolean {
   const state = ctx.state;
   if (state.status !== "cooldown") return false;
+  if (state.pendingQueuedUserText) {
+    fail(ctx, "send-failed", "Previous queued message delivery is unconfirmed; check the chat.");
+    return true;
+  }
 
   const queue = queuedMessages(state);
   const nextQueued = queue.shift();
   if (nextQueued) {
     setQueuedMessages(state, queue);
+    state.pendingQueuedUserText = nextQueued;
     state.status = "inserting";
     state.lastUserText = nextQueued;
     note(ctx, "send", "Sending queued user message");
@@ -859,6 +879,7 @@ function handlePageSignal(ctx: ReduceContext, signal: PageSignal): void {
         fail(ctx, "conversation-full", "This conversation reached its maximum length.");
         return;
       }
+      if (ctx.state.status === "inserting") restorePendingQueue(ctx.state);
       ctx.state.status = "paused";
       ctx.state.handoffStarted = true;
       ctx.state.pauseReason = "Conversation full — continuing automatically in a new chat.";

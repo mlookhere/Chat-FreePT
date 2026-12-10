@@ -112,6 +112,7 @@ export function panelViewKey(state: RunState, passive: boolean): string {
     checkpointViewKey(state.lastMarker),
     state.lastLifecycleSignal,
     queuedMessages(state),
+    state.pendingQueuedUserText,
     passive,
   ]);
 }
@@ -278,11 +279,15 @@ function statusBodyHtml(state: RunState): string {
 
 function automationControlsHtml(state: RunState): string {
   const queue = queuedMessages(state);
-  if (!canQueueNext(state) && queue.length === 0) return "";
+  const pending = state.pendingQueuedUserText;
+  if (!canQueueNext(state) && queue.length === 0 && !pending) return "";
+  const delivery = pending
+    ? `<p class="cfpt-note"><strong>Delivery pending:</strong> ${esc(pending)}</p>`
+    : "";
   return detailHtml(
     "queue",
-    `Message queue · ${queue.length}`,
-    queueControlsHtml(queue, canQueueNext(state)),
+    `Message queue · ${queue.length + Number(Boolean(pending))}`,
+    delivery + queueControlsHtml(queue, canQueueNext(state)),
   );
 }
 

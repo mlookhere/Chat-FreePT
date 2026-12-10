@@ -400,6 +400,7 @@ describe("RunController sends and continuation controls", () => {
     expect(controller.state.autoSends).toBe(0);
     expect(controller.state.queuedUserText).toBeUndefined();
     expect(controller.state.queuedUserTexts).toBeUndefined();
+    expect(controller.state.pendingQueuedUserText).toBeUndefined();
     expect(controller.state.status).toBe("streaming");
     controller.dispose();
   });
@@ -458,6 +459,8 @@ describe("RunController queued draft safety", () => {
     expect(mocks.clickSend).not.toHaveBeenCalled();
     expect(controller.state.status).toBe("error");
     expect(controller.state.errorCode).toBe("composer-insert-failed");
+    expect(controller.state.queuedUserTexts).toEqual(["Run the queued check."]);
+    expect(controller.state.pendingQueuedUserText).toBeUndefined();
     controller.dispose();
   });
 });

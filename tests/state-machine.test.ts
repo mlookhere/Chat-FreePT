@@ -104,6 +104,7 @@ describe("state persistence context", () => {
     expect(sent.state.status).toBe("inserting");
     expect(sent.state.lastUserText).toBe("make the transition seamless");
     expect(sent.state.queuedUserTexts).toBeUndefined();
+    expect(sent.state.pendingQueuedUserText).toBe("make the transition seamless");
     expect(sent.effects).toContainEqual({
       do: "insertAndSend",
       kind: "queued_user_text",
@@ -661,5 +662,45 @@ describe("state machine user recovery after handoff", () => {
       state = reduce(state, { type: "USER_RESUME" }, settings).state;
     }
     expect(state.log.length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe("queued delivery reservation", () => {
+  function reserved(): RunState {
+    return drive(toStreaming(start()), [
+      { type: "USER_QUEUE_NEXT", text: "first" },
+      { type: "USER_QUEUE_NEXT", text: "second" },
+      { type: "REPLY_COMPLETE", marker: marker("CONTINUE"), text: "" },
+      { type: "COOLDOWN_ELAPSED" },
+    ]).state;
+  }
+
+  it("restores the message to the front when insertion fails", () => {
+    const result = reduce(reserved(), { type: "INSERT_FAIL", detail: "busy" }, settings).state;
+    expect(result.queuedUserTexts).toEqual(["first", "second"]);
+    expect(result.pendingQueuedUserText).toBeUndefined();
+  });
+
+  it("restores the message when paused before submission", () => {
+    const result = reduce(reserved(), { type: "USER_PAUSE" }, settings).state;
+    expect(result.queuedUserTexts).toEqual(["first", "second"]);
+    expect(result.pendingQueuedUserText).toBeUndefined();
+  });
+
+  it("retains uncertain delivery and clears only on confirmed send", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const failed = reduce(sending, { type: "SEND_FAIL", detail: "unconfirmed" }, settings).state;
+    expect(failed.pendingQueuedUserText).toBe("first");
+    const confirmed = drive(sending, [{ type: "STREAM_STARTED" }, { type: "SEND_OK" }]).state;
+    expect(confirmed.pendingQueuedUserText).toBeUndefined();
+    expect(confirmed.queuedUserTexts).toEqual(["second"]);
+  });
+
+  it("does not dispatch another message while delivery is uncertain", () => {
+    const state = { ...reserved(), status: "cooldown" as const };
+    const result = reduce(state, { type: "COOLDOWN_ELAPSED" }, settings);
+    expect(result.state.status).toBe("error");
+    expect(result.state.pendingQueuedUserText).toBe("first");
+    expect(result.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
   });
 });
