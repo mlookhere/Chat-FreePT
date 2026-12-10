@@ -227,6 +227,18 @@ export function resolve(id: TargetId, root: ParentNode = document): Resolution |
   return null;
 }
 
+/** Protect user-owned attachments and non-plain editor nodes, including hidden uploads. */
+export function composerHasProtectedContent(editor: Element): boolean {
+  if (editor.querySelector(':not(p, div, br), [contenteditable="false"]')) return true;
+  const form = editor.closest("form");
+  if (!form) return false;
+  for (const container of form.querySelectorAll("[data-composer-attachments]")) {
+    if (container.childElementCount || container.textContent?.trim()) return true;
+  }
+  const files = form.querySelectorAll<HTMLInputElement>('input[type="file"]');
+  return Array.from(files).some((input) => Boolean(input.files?.length));
+}
+
 export function query(id: TargetId, root: ParentNode = document): Element | null {
   return resolve(id, root)?.element ?? null;
 }

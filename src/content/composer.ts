@@ -1,5 +1,5 @@
 import { log } from "../common/log";
-import { query, require_ } from "./selectors";
+import { composerHasProtectedContent, query, require_ } from "./selectors";
 
 export interface InsertResult {
   ok: boolean;
@@ -19,6 +19,9 @@ export function composerText(): string {
 }
 
 export function composerIsEmpty(): boolean {
+  const editor = query("composer");
+  if (!editor) return true;
+  if (composerHasProtectedContent(editor)) return false;
   return normalized(composerText()).length === 0;
 }
 
@@ -79,20 +82,11 @@ export interface NativeDraft {
   html: string;
 }
 
-function hasNativeAttachments(form: HTMLFormElement): boolean {
-  const attachments = form.querySelector("[data-composer-attachments]");
-  if (attachments?.childElementCount || attachments?.textContent?.trim()) return true;
-  return Array.from(form.querySelectorAll<HTMLInputElement>('input[type="file"]')).some(
-    (input) => Boolean(input.files?.length),
-  );
-}
-
 /** Only plain text can be represented by the durable message queue. */
 export function captureNativeDraft(): NativeDraft | null {
   const editor = query("composer");
   const form = editor?.closest("form");
-  if (!(editor instanceof HTMLElement) || !form || hasNativeAttachments(form)) return null;
-  if (editor.querySelector(':not(p, div, br), [contenteditable="false"]')) return null;
+  if (!(editor instanceof HTMLElement) || !form || composerHasProtectedContent(editor)) return null;
   const text = readComposer(editor);
   if (!text.trim()) return null;
   return { editor, form, text, html: editor.innerHTML };
@@ -207,6 +201,9 @@ export async function insertPrompt(
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
 
   if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
+  if (composerHasProtectedContent(el)) {
+    return { ok: false, error: "chat contains attachments or rich content; draft preserved" };
+  }
   if (composerMatchesPrompt(text)) return { ok: true, strategy: "staged" };
   if (!composerIsEmpty()) return { ok: false, error: "the composer has your draft in it" };
 
@@ -245,7 +242,7 @@ async function attemptInsertion(
   await nextFrame();
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
   if (query("composer") !== el) return { ok: false, error: "composer replaced during insertion" };
-  if (attempted && composerMatchesPrompt(text)) {
+  if (attempted && !composerHasProtectedContent(el) && composerMatchesPrompt(text)) {
     log.debug(`insertPrompt ok via ${name}`);
     return { ok: true, strategy: name };
   }
@@ -308,7 +305,10 @@ function submitNativeButton(button: HTMLButtonElement): void {
   button.click();
 }
 
-function sendBlockReason(isStreaming: () => boolean): string | null {
+function sendBlockReason(editor: Element, isStreaming: () => boolean): string | null {
+  if (composerHasProtectedContent(editor)) {
+    return "chat contains attachments or rich content; draft preserved";
+  }
   if (extensionFieldFocused()) return "finish editing the FreePT field";
   if (isStreaming()) return "generation already in progress";
   return null;
@@ -338,7 +338,7 @@ export async function clickSend(
     if (!editor || !composerMatchesPrompt(prompt)) {
       return { ok: false, error: "staged prompt changed; draft preserved" };
     }
-    const blocked = sendBlockReason(isStreaming);
+    const blocked = sendBlockReason(editor, isStreaming);
     if (blocked) return { ok: false, error: blocked };
 
     submitNativeButton(btn);
@@ -354,7 +354,8 @@ export async function clickSend(
       return { ok: false, error: "send not confirmed; composer changed" };
     }
     log.warn("send click did not take; escaping popovers and retrying once");
-    if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
+    const retryBlocked = sendBlockReason(editor, isStreaming);
+    if (retryBlocked) return { ok: false, error: retryBlocked };
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     (query("composer") as HTMLElement | null)?.focus();
   }

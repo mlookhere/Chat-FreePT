@@ -59,7 +59,8 @@ describe("panel continuation controls", () => {
     current.render({ ...newRunState("c1", 1), phase: "developing", status: "streaming" });
 
     expect(controls.querySelector('[data-ref="queue-next"]')).toBeNull();
-    document.getElementById("prompt-textarea")!.textContent = "  Run the accessibility checks next.  ";
+    const editor = document.getElementById("prompt-textarea")!;
+    editor.textContent = "  Run the accessibility checks next.  ";
     controls.querySelector<HTMLButtonElement>('[data-action="savequeue"]')?.click();
 
     expect(onEvent).toHaveBeenCalledWith({
