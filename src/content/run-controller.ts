@@ -141,10 +141,10 @@ export class RunController {
     await this.persistState(this.state);
   }
 
-  private persistState(state: RunState): Promise<boolean> {
+  private persistState(state: RunState, retry = false): Promise<boolean> {
     this.persistQueue = this.persistQueue
       .then(async () => {
-        await saveRun(state);
+        await this.writeSnapshot(state, retry);
         return true;
       })
       .catch((err) => {
@@ -152,6 +152,15 @@ export class RunController {
         return false;
       });
     return this.persistQueue;
+  }
+
+  private async writeSnapshot(state: RunState, retry: boolean): Promise<void> {
+    try {
+      await saveRun(state);
+    } catch (error) {
+      if (!retry || this.disposed || isExtensionContextInvalidated(error)) throw error;
+      await saveRun(state);
+    }
   }
 
   dispatch(event: MachineEvent): Promise<boolean> | undefined {
@@ -182,7 +191,7 @@ export class RunController {
     if (previous.status === "cooldown" && state.status !== "cooldown") {
       this.clearCooldownTimer();
     }
-    const persisted = this.persistState(state);
+    const persisted = this.persistState(state, event.type === "USER_QUEUE_NEXT");
     this.onChange(state);
     for (const effect of effects) void this.execute(effect);
     return persisted;
