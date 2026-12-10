@@ -40,6 +40,7 @@ export type MachineEvent =
   | { type: "PERMISSION_CONTINUED" }
   | { type: "COOLDOWN_ELAPSED" }
   | { type: "RECOVERY_CONTINUE" }
+  | { type: "RECOVER_UNSUBMITTED_QUEUE" }
   | { type: "RESUME_RECHECK_FAILED" }
   | { type: "HANDOFF_READY" }
   | { type: "RESTORE_CHECKPOINT"; marker: Marker; assistantKey: string }
@@ -121,6 +122,7 @@ type SystemEvent = Extract<
     type:
       | "COOLDOWN_ELAPSED"
       | "RECOVERY_CONTINUE"
+      | "RECOVER_UNSUBMITTED_QUEUE"
       | "RESUME_RECHECK_FAILED"
       | "HANDOFF_READY"
       | "PAGE_SIGNAL"
@@ -715,6 +717,8 @@ function reduceSystemEvent(ctx: ReduceContext, event: SystemEvent): boolean {
       return finishCooldown(ctx);
     case "RECOVERY_CONTINUE":
       return recoverInterruptedRun(ctx);
+    case "RECOVER_UNSUBMITTED_QUEUE":
+      return recoverUnsubmittedQueue(ctx);
     case "RESUME_RECHECK_FAILED":
       return restoreWaitingCheckpoint(ctx);
     case "HANDOFF_READY":
@@ -830,6 +834,15 @@ function recoverInterruptedRun(ctx: ReduceContext): boolean {
 
   state.lastLifecycleSignal = "interruption-recovered";
   note(ctx, "info", "Recovered interrupted run after reload");
+  handleContinue(ctx);
+  return true;
+}
+
+function recoverUnsubmittedQueue(ctx: ReduceContext): boolean {
+  const state = ctx.state;
+  if (state.status !== "inserting" || !state.pendingQueuedUserText) return false;
+  restorePendingQueue(state);
+  note(ctx, "info", "Restored an unsubmitted queued message after reload");
   handleContinue(ctx);
   return true;
 }

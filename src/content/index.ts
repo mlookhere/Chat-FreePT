@@ -177,7 +177,7 @@ function startController(state: RunState, settings: Settings): void {
     },
   });
   controller = ctl;
-  panel?.render(state);
+  panel?.render(ctl.state);
 
   if (state.handoffPending) {
     log.info("resuming project in a new conversation");

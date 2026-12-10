@@ -302,14 +302,13 @@ describe("RunController pre-submit persistence", () => {
 
   it("does not click Send before the sending checkpoint is stored", async () => {
     let releaseSave!: () => void;
-    mocks.saveRun
-      .mockResolvedValueOnce(undefined)
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            releaseSave = resolve;
-          }),
-      );
+    mocks.saveRun.mockResolvedValueOnce(undefined);
+    mocks.saveRun.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        }),
+    );
     const controller = makeController();
     startPlanning(controller);
     await flushAsync();
@@ -346,14 +345,13 @@ describe("RunController pre-submit persistence", () => {
 
   it("honors a pause while the submission checkpoint is being saved", async () => {
     let releaseSave!: () => void;
-    mocks.saveRun
-      .mockResolvedValueOnce(undefined)
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            releaseSave = resolve;
-          }),
-      );
+    mocks.saveRun.mockResolvedValueOnce(undefined);
+    mocks.saveRun.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        }),
+    );
     const controller = makeController();
     startPlanning(controller);
     await flushAsync();
@@ -364,6 +362,44 @@ describe("RunController pre-submit persistence", () => {
 
     expect(mocks.clickSend).not.toHaveBeenCalled();
     expect(controller.state.status).toBe("paused");
+    controller.dispose();
+  });
+});
+
+describe("RunController queue reload recovery", () => {
+  it("recovers a reserved message interrupted before submission without losing its order", async () => {
+    vi.useFakeTimers();
+    const controller = makeController({
+      ...streamingState(),
+      status: "inserting",
+      pendingQueuedUserText: "first",
+      queuedUserTexts: ["second"],
+    });
+
+    expect(controller.state.queuedUserTexts).toEqual(["first", "second"]);
+    expect(controller.state.pendingQueuedUserText).toBeUndefined();
+    expect(controller.state.status).toBe("cooldown");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(100);
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(mocks.insertPrompt.mock.calls[0]?.[0]).toContain("first");
+    expect(controller.state.queuedUserTexts).toEqual(["second"]);
+    controller.dispose();
+  });
+
+  it("does not automatically replay a message with an uncertain submission", async () => {
+    vi.useFakeTimers();
+    const controller = makeController({
+      ...streamingState(),
+      status: "sending",
+      pendingQueuedUserText: "possibly delivered",
+    });
+
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    expect(controller.state.pendingQueuedUserText).toBe("possibly delivered");
     controller.dispose();
   });
 });

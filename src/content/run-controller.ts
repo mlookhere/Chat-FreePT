@@ -110,6 +110,7 @@ export class RunController {
     document.addEventListener("visibilitychange", this.onVisibilityResume);
     window.addEventListener("pageshow", this.onPageShow);
     this.runtimeTimer = setInterval(() => this.checkRuntime(), RUNTIME_CHECK_MS);
+    this.dispatch({ type: "RECOVER_UNSUBMITTED_QUEUE" });
     this.repairCooldown();
     this.scheduleInterruptedRecovery();
   }
@@ -745,7 +746,10 @@ export class RunController {
     const saved = await this.persistQueue;
     if (this.disposed || this.state.status !== "sending") return false;
     if (!saved) {
-      this.dispatch({ type: "INSERT_FAIL", detail: "submission state was not saved; nothing sent" });
+      this.dispatch({
+        type: "INSERT_FAIL",
+        detail: "submission state was not saved; nothing sent",
+      });
       return false;
     }
     return true;
