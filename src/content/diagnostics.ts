@@ -526,7 +526,7 @@ function machineEventDetail(event: MachineEvent): Record<string, unknown> {
     return {
       marker: sanitizeMarker(event.marker),
       assistantKey: event.assistantKey ? summarizeString(event.assistantKey) : undefined,
-      text: summarizeString(event.text),
+      text: event.type === "REPLY_COMPLETE" ? summarizeString(event.text) : undefined,
     };
   }
   if ("text" in event && typeof event.text === "string")
