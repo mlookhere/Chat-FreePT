@@ -49,6 +49,28 @@ export function parseMarker(text: string): Marker | null {
   return marker;
 }
 
+/** Serialize only protocol fields, never the surrounding assistant response. */
+export function formatMarker(marker: Marker): string {
+  const fields = [
+    ["V", marker.version],
+    ["PHASE", marker.phase],
+    ["REPO", marker.repo],
+    ["ITEM", marker.item],
+    ["NOTE", marker.note],
+    ["URL", marker.url],
+    ["BRANCH", marker.branch],
+    ["ISSUE", marker.issue],
+    ["PR", marker.pr],
+    ["CI", marker.ci],
+    ["CHECKS", marker.checks],
+    ["ACTIONS", marker.actions],
+  ] as const;
+  return [
+    `CHATFREEPT_STATUS: ${STATUS_LABEL[marker.status]}`,
+    ...fields.flatMap(([key, value]) => (value === undefined ? [] : [`${key}: ${value}`])),
+  ].join("\n");
+}
+
 function applyField(marker: Marker, key: string, value: string): void {
   switch (key.toUpperCase()) {
     case "V": {

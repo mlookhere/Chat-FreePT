@@ -820,7 +820,11 @@ export class RunController {
     return this.disposed || epoch !== this.submissionEpoch || this.state.status !== "inserting";
   }
 
-  private async composerDraftSafe(kind: PromptKind, prompt: string, epoch: number): Promise<boolean> {
+  private async composerDraftSafe(
+    kind: PromptKind,
+    prompt: string,
+    epoch: number,
+  ): Promise<boolean> {
     const delayed = kind !== "plan" && kind !== "develop" && kind !== "user_text";
     if (!delayed) return true;
 
