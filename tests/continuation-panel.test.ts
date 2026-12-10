@@ -172,6 +172,7 @@ describe("panel checkpoint language and terminal states", () => {
     expect(controls.querySelector('[data-ref="reply"]')).toBeNull();
     controls.querySelector<HTMLButtonElement>('[data-action="reply"]')?.click();
     expect(document.activeElement).toBe(document.getElementById("prompt-textarea"));
+    expect(controls.dataset["expanded"]).toBe("false");
     expect(controls.textContent).not.toContain("TESTING");
   });
 

@@ -460,7 +460,7 @@ function needsInputHtml(state: RunState): string {
     <p class="cfpt-note">${esc(state.pauseReason ?? "See the conversation for the question.")}</p>
     <p class="cfpt-note">Use the chat composer to reply, including any files or images.</p>
     <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="reply">Reply in chat</button>
-    <button class="cfpt-btn" data-action="resume">I answered in the chat — resume</button>
+    <button class="cfpt-btn" data-action="resume">Resume / re-check chat</button>
     <button class="cfpt-btn cfpt-btn-danger" data-action="stop">Stop</button>
   `;
 }
@@ -472,7 +472,7 @@ function testingHtml(state: RunState): string {
     ${repoLine(state)}
     <p class="cfpt-note">Send test results or requested changes using the chat composer.</p>
     <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="reply">Reply in chat</button>
-    <button class="cfpt-btn" data-action="resume">I responded in the chat — resume</button>
+    <button class="cfpt-btn" data-action="resume">Resume / re-check chat</button>
     <button class="cfpt-btn cfpt-btn-danger" data-action="stop">Stop</button>
   `;
 }

@@ -437,6 +437,17 @@ export class Panel {
     this.nativeComposer.syncTheme();
   }
 
+  private replyInChat(button: HTMLElement): void {
+    const editor = query("composer");
+    if (editor instanceof HTMLElement) {
+      this.toggle(false);
+      editor.focus();
+      if (editor === document.activeElement || editor.contains(document.activeElement)) return;
+      this.toggle(true);
+    }
+    button.textContent = "Chat editor unavailable — try again";
+  }
+
   private onClick(event: Event): void {
     event.stopPropagation();
     const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
@@ -461,7 +472,7 @@ export class Panel {
         this.hooks.onEvent({ type: "COOLDOWN_ELAPSED" });
         break;
       case "reply":
-        (query("composer") as HTMLElement | null)?.focus();
+        this.replyInChat(target);
         break;
       case "stop":
         this.stopRun(target);

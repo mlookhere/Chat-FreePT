@@ -290,3 +290,15 @@ describe("current virtualized transcript", () => {
     expect(query("composer")?.getAttribute("role")).toBe("textbox");
   });
 });
+
+describe("native editable target", () => {
+  it("prefers the editable child of a noneditable textbox wrapper", () => {
+    document.body.innerHTML = `
+      <form data-chatgpt-composer>
+        <div data-composer-input>
+          <div role="textbox"><div contenteditable="true" id="editor"></div></div>
+        </div>
+      </form>`;
+    expect(query("composer")?.id).toBe("editor");
+  });
+});

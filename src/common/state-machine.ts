@@ -14,7 +14,7 @@ export type MachineEvent =
   | { type: "USER_UPDATE_DRAFT"; idea: string; repoName: string }
   | { type: "USER_START_DEVELOPMENT" }
   | { type: "USER_PAUSE" }
-  | { type: "USER_RESUME"; lastUserText?: string }
+  | { type: "USER_RESUME"; lastUserText?: string; resumeMode?: "continue" | "wait" }
   | { type: "USER_STOP" }
   | { type: "USER_NEW_PROJECT" }
   | { type: "USER_REPLY"; text: string }
@@ -40,6 +40,7 @@ export type MachineEvent =
   | { type: "PERMISSION_CONTINUED" }
   | { type: "COOLDOWN_ELAPSED" }
   | { type: "RECOVERY_CONTINUE" }
+  | { type: "RESUME_RECHECK_FAILED" }
   | { type: "HANDOFF_READY" }
   | { type: "RESTORE_CHECKPOINT"; marker: Marker; assistantKey: string }
   | { type: "PAGE_SIGNAL"; signal: PageSignal };
@@ -120,6 +121,7 @@ type SystemEvent = Extract<
     type:
       | "COOLDOWN_ELAPSED"
       | "RECOVERY_CONTINUE"
+      | "RESUME_RECHECK_FAILED"
       | "HANDOFF_READY"
       | "PAGE_SIGNAL"
       | "RESTORE_CHECKPOINT";
@@ -301,7 +303,7 @@ function reduceUserEvent(ctx: ReduceContext, event: UserEvent): boolean {
     case "USER_PAUSE":
       return pauseRun(ctx);
     case "USER_RESUME":
-      return resumeRun(ctx, event.lastUserText);
+      return resumeRun(ctx, event);
     case "USER_STOP":
       return stopRun(ctx);
     case "USER_NEW_PROJECT":
@@ -406,16 +408,31 @@ function pauseRun(ctx: ReduceContext): boolean {
   return true;
 }
 
-function resumeRun(ctx: ReduceContext, lastUserText?: string): boolean {
+function resumeRun(
+  ctx: ReduceContext,
+  event: Extract<UserEvent, { type: "USER_RESUME" }>,
+): boolean {
   const state = ctx.state;
   if (state.status !== "paused" && state.status !== "error" && state.status !== "awaiting_user") {
     return false;
   }
-  const text = lastUserText?.trim();
+  if (event.resumeMode === "wait" && state.status === "awaiting_user") {
+    state.pauseReason = "No new reply detected. Send your answer in chat, then resume.";
+    note(ctx, "info", state.pauseReason);
+    return true;
+  }
+  const text = event.lastUserText?.trim();
   if (text) state.lastUserText = text;
   if (state.phase === "testing") state.phase = "developing";
   delete state.pauseReason;
   delete state.errorCode;
+
+  if (event.resumeMode === "continue" && isContinuablePhase(state)) {
+    state.lastLifecycleSignal = "checkpoint-resumed";
+    note(ctx, "info", "Resumed from the completed checkpoint");
+    handleContinue(ctx);
+    return true;
+  }
 
   if (state.lastLifecycleSignal === "checkpoint-restored" && isContinuablePhase(state)) {
     state.lastLifecycleSignal = "checkpoint-resumed";
@@ -683,6 +700,8 @@ function reduceSystemEvent(ctx: ReduceContext, event: SystemEvent): boolean {
       return finishCooldown(ctx);
     case "RECOVERY_CONTINUE":
       return recoverInterruptedRun(ctx);
+    case "RESUME_RECHECK_FAILED":
+      return restoreWaitingCheckpoint(ctx);
     case "HANDOFF_READY":
       return startConversationHandoff(ctx);
     case "RESTORE_CHECKPOINT":
@@ -690,6 +709,22 @@ function reduceSystemEvent(ctx: ReduceContext, event: SystemEvent): boolean {
     case "PAGE_SIGNAL":
       return handleSystemPageSignal(ctx, event.signal);
   }
+}
+
+function restoreWaitingCheckpoint(ctx: ReduceContext): boolean {
+  const state = ctx.state;
+  if (state.status !== "streaming" || state.lastLifecycleSignal !== "generation-complete") {
+    return false;
+  }
+  if (state.lastMarker?.status !== "NEEDS_INPUT" && state.lastMarker?.status !== "TESTING") {
+    return false;
+  }
+  if (state.lastMarker.status === "TESTING") state.phase = "testing";
+  state.status = "awaiting_user";
+  state.pauseReason = "No new reply detected. Reply in chat or resume from the checkpoint.";
+  note(ctx, "info", state.pauseReason);
+  ctx.effects.push({ do: "badge", text: "?" });
+  return true;
 }
 
 const RESTORABLE_PHASES = new Set<string>(["planning", "developing", "testing", "complete"]);

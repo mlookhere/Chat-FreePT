@@ -1161,3 +1161,59 @@ describe("native reply lifecycle fallback", () => {
     controller.dispose();
   });
 });
+
+describe("manual checkpoint resume", () => {
+  const waitingText = "CHATFREEPT_STATUS: Needs input\nNOTE: external execution required";
+
+  function waitingController(): Controller {
+    const controller = makeController(streamingState());
+    mocks.lastAssistantMessage.mockReturnValue({ key: "old", text: waitingText });
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    watcher().callbacks.onComplete(waitingText);
+    return controller;
+  }
+
+  it("schedules a continuation from the same checkpoint on explicit resume", () => {
+    const controller = waitingController();
+    controller.dispatch({ type: "USER_RESUME" });
+    expect(controller.state.status).toBe("cooldown");
+    expect(controller.state.lastLifecycleSignal).toBe("checkpoint-resumed");
+    controller.dispose();
+  });
+
+  it("stays waiting when no visible reply can be established", () => {
+    const controller = waitingController();
+    mocks.lastMessageRole.mockReturnValue(null);
+    controller.dispatch({ type: "USER_RESUME" });
+    expect(controller.state.status).toBe("awaiting_user");
+    expect(controller.state.pauseReason).toContain("No new reply");
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("consumes a new completed marker even after a network terminal checkpoint", () => {
+    const controller = makeController(streamingState());
+    emitChatState({
+      version: 1,
+      event: "generation-complete",
+      requestId: "old",
+      marker: { status: "NEEDS_INPUT", version: 1, text: waitingText },
+    });
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    mocks.lastAssistantMessage.mockReturnValue({ key: "new", text: "CHATFREEPT_STATUS: Continue" });
+    controller.reconcile();
+    expect(controller.state.status).toBe("cooldown");
+    controller.dispose();
+  });
+
+  it("repairs persisted streaming state stranded at a completed waiting checkpoint", () => {
+    const initial = waitingController();
+    const state = { ...initial.state, status: "streaming" as const };
+    initial.dispose();
+    const controller = makeController(state);
+    controller.reconcile();
+    expect(controller.state.status).toBe("awaiting_user");
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});

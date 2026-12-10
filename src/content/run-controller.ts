@@ -148,10 +148,7 @@ export class RunController {
   dispatch(event: MachineEvent): void {
     if (this.disposed) return;
     let effectiveEvent: MachineEvent = event;
-    if (event.type === "USER_RESUME" && !event.lastUserText) {
-      const lastUserText = lastUserMessageText();
-      if (lastUserText) effectiveEvent = { ...event, lastUserText };
-    }
+    if (event.type === "USER_RESUME") effectiveEvent = this.prepareResume(event);
     const previous = this.state;
     this.onDiagnosticEvent({ kind: "machine-event", event: effectiveEvent });
     const { state, effects } = reduce(this.state, effectiveEvent, this.settings);
@@ -174,6 +171,21 @@ export class RunController {
     void this.persistState(state);
     this.onChange(state);
     for (const effect of effects) void this.execute(effect);
+  }
+
+  private prepareResume(
+    event: Extract<MachineEvent, { type: "USER_RESUME" }>,
+  ): MachineEvent {
+    const lastUserText = event.lastUserText ?? lastUserMessageText();
+    const resume = { ...event, ...(lastUserText ? { lastUserText } : {}) };
+    if (this.state.status !== "awaiting_user" || this.watcher.isStreaming()) return resume;
+    const role = lastMessageRole();
+    const message = role === "assistant" ? lastAssistantMessage() : null;
+    if (message && this.isFreshAssistant(message)) return resume;
+    if (message && this.matchesWaitingMarker(message)) {
+      return { ...resume, resumeMode: "continue" };
+    }
+    return { ...resume, resumeMode: "wait" };
   }
 
   /** Re-derive the machine's position from the live DOM (resume, reload, manual resume). */
@@ -447,7 +459,6 @@ export class RunController {
   }
 
   private reconcileLiveState(now: number): void {
-    if (this.networkCompletedCurrentTurn && this.state.status === "awaiting_user") return;
     this.reportLiveState();
     if (this.state.status === "cooldown") {
       this.repairCooldown();
@@ -459,12 +470,16 @@ export class RunController {
     }
     if (this.watcher.isStreaming()) {
       this.resetObservedAssistant();
-      if (this.isReplyInProgress()) this.dispatch({ type: "STREAM_STARTED" });
+      if (this.isNewNativeUserTurn()) this.onGenerationStart();
+      else if (this.isReplyInProgress()) this.dispatch({ type: "STREAM_STARTED" });
       return;
     }
     const message = lastMessageRole() === "assistant" ? lastAssistantMessage() : null;
     if (!message || !this.isFreshAssistant(message)) {
       this.resetObservedAssistant();
+      if (message && this.matchesWaitingMarker(message)) {
+        this.dispatch({ type: "RESUME_RECHECK_FAILED" });
+      }
       return;
     }
     this.observeAssistant(message, now);
@@ -537,10 +552,23 @@ export class RunController {
     });
   }
 
+  private matchesWaitingMarker(message: AssistantMessage): boolean {
+    const marker = message.marker ?? parseMarker(message.text);
+    const previous = this.state.lastMarker;
+    return Boolean(
+      marker &&
+        previous &&
+        (previous.status === "NEEDS_INPUT" || previous.status === "TESTING") &&
+        marker.raw === previous.raw,
+    );
+  }
+
   private isFreshAssistant(message: AssistantMessage): boolean {
-    return (
-      message.key !== this.state.lastProcessedAssistantKey &&
-      message.key !== this.state.replyBaselineAssistantKey
+    if (message.key === this.state.lastProcessedAssistantKey) return false;
+    if (message.key === this.state.replyBaselineAssistantKey) return false;
+    return !(
+      this.state.lastLifecycleSignal === "generation-complete" &&
+      this.matchesWaitingMarker(message)
     );
   }
 
