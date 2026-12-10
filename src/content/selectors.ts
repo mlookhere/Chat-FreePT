@@ -37,7 +37,9 @@ const REGISTRY: Record<TargetId, Target> = {
   composer: {
     required: true,
     candidates: [
-      { css: '[data-chatgpt-composer] [data-composer-input] [contenteditable="true"]' },
+      {
+        css: '[data-chatgpt-composer] [data-composer-input] [contenteditable]:not(:has([contenteditable="true"]))',
+      },
       { css: 'form[data-chatgpt-composer] [contenteditable="true"]' },
       { css: "#prompt-textarea" },
       { css: '[data-chatgpt-composer] [data-composer-input] [role="textbox"]' },

@@ -296,7 +296,9 @@ describe("native editable target", () => {
     document.body.innerHTML = `
       <form data-chatgpt-composer>
         <div data-composer-input>
-          <div role="textbox"><div contenteditable="true" id="editor"></div></div>
+          <div role="textbox" contenteditable="false">
+            <div contenteditable="true" id="editor"></div>
+          </div>
         </div>
       </form>`;
     expect(query("composer")?.id).toBe("editor");
