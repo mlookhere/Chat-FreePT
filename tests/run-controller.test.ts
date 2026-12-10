@@ -467,6 +467,35 @@ describe("RunController queue delivery identity", () => {
     controller.dispose();
   });
 
+  it("ignores a late send failure after native queue delivery is verified", async () => {
+    vi.useFakeTimers();
+    let finishSend!: (result: { ok: boolean; error?: string }) => void;
+    mocks.clickSend.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSend = resolve;
+        }),
+    );
+    mocks.lastBoundUserMessage.mockReturnValue({ key: "turn:previous", text: "prior" });
+    const controller = makeController(streamingState());
+    controller.dispatch({ type: "USER_QUEUE_NEXT", text: "queued task" });
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: Continue");
+    await vi.advanceTimersByTimeAsync(100);
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    mocks.lastBoundUserMessage.mockReturnValue({
+      key: "turn:new",
+      text: buildUserReply("queued task", "owner/project"),
+    });
+    controller.reconcile();
+    expect(controller.state.pendingQueuedUserText).toBeUndefined();
+    finishSend({ ok: false, error: "late timeout" });
+    await flushAsync();
+    expect(controller.state.errorCode).toBeUndefined();
+    expect(watcher().cancelExpectedReply).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it("does not acknowledge a prior identical turn or a different new message", () => {
     const controller = uncertainDelivery();
     mocks.lastBoundUserMessage.mockReturnValue({

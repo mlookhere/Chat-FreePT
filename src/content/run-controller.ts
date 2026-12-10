@@ -780,6 +780,7 @@ export class RunController {
     if (this.detectMaxLength()) return;
     this.watcher.expectReply();
     const epoch = this.submissionEpoch;
+    const reservation = this.state.pendingQueuedUserText;
     const obsolete = (): boolean => this.disposed || epoch !== this.submissionEpoch;
     const cancelled = (): boolean => obsolete() || !this.isReplyInProgress();
     const sent = await clickSend(prompt, () => this.watcher.isStreaming(), cancelled);
@@ -790,6 +791,7 @@ export class RunController {
     }
     if (this.detectMaxLength()) return;
     if (!sent.ok) {
+      if (reservation && !this.state.pendingQueuedUserText) return;
       this.watcher.cancelExpectedReply();
       this.dispatch({ type: "SEND_FAIL", detail: sent.error ?? "unknown" });
       return;

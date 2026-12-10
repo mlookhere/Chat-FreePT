@@ -665,16 +665,16 @@ describe("state machine user recovery after handoff", () => {
   });
 });
 
-describe("queued delivery reservation", () => {
-  function reserved(): RunState {
-    return drive(toStreaming(start()), [
-      { type: "USER_QUEUE_NEXT", text: "first" },
-      { type: "USER_QUEUE_NEXT", text: "second" },
-      { type: "REPLY_COMPLETE", marker: marker("CONTINUE"), text: "" },
-      { type: "COOLDOWN_ELAPSED" },
-    ]).state;
-  }
+function reserved(): RunState {
+  return drive(toStreaming(start()), [
+    { type: "USER_QUEUE_NEXT", text: "first" },
+    { type: "USER_QUEUE_NEXT", text: "second" },
+    { type: "REPLY_COMPLETE", marker: marker("CONTINUE"), text: "" },
+    { type: "COOLDOWN_ELAPSED" },
+  ]).state;
+}
 
+describe("queued delivery reservation", () => {
   it("restores the message to the front when insertion fails", () => {
     const result = reduce(reserved(), { type: "INSERT_FAIL", detail: "busy" }, settings).state;
     expect(result.queuedUserTexts).toEqual(["first", "second"]);
@@ -725,7 +725,9 @@ describe("queued delivery reservation", () => {
     expect(result.state.pendingQueuedUserText).toBe("first");
     expect(result.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
   });
+});
 
+describe("deferred queued reply recovery", () => {
   it("consumes a deferred reply only after positive delivery evidence", () => {
     const sending = drive(reserved(), [
       { type: "INSERT_OK" },
