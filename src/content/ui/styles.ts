@@ -207,7 +207,6 @@ button, textarea, input, select { font: inherit; }
 .cfpt-airplane { width: 18px; height: 18px; display: block; fill: currentColor; }
 .cfpt-launcher[data-state="run"] {
   color: var(--cfpt-accent);
-  animation: cfpt-launcher-pulse 1.6s ease-in-out infinite;
 }
 .cfpt-launcher[data-state="attention"] { color: #d97706; }
 .cfpt-launcher[data-state="error"] { color: #dc2626; }
@@ -570,10 +569,10 @@ textarea:focus, input:focus, select:focus {
 `;
 
 // Convert shadow host selectors into valid light-DOM selectors before applying shared CSS.
-const overlayRules = PANEL_CSS.replace(/:host\(([^)]+)\)/g, ":scope#cfpt-overlay-root$1").replaceAll(
-  ":host",
-  ":scope#cfpt-overlay-root",
-);
+const overlayRules = PANEL_CSS.replace(
+  /:host\(([^)]+)\)/g,
+  ":scope#cfpt-overlay-root$1",
+).replaceAll(":host", ":scope#cfpt-overlay-root");
 
 export const OVERLAY_CSS = `@scope (#cfpt-overlay-root) {
   ${overlayRules}

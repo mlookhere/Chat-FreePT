@@ -1142,3 +1142,20 @@ describe("RunController stale stream isolation", () => {
     controller.dispose();
   });
 });
+
+describe("native reply lifecycle fallback", () => {
+  it("resumes a managed test response from the native stop signal without network events", () => {
+    const controller = makeController({
+      ...streamingState(),
+      phase: "testing",
+      status: "awaiting_user",
+    });
+
+    mocks.watchers[0]?.callbacks.onStart();
+
+    expect(controller.state.phase).toBe("developing");
+    expect(controller.state.status).toBe("streaming");
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});

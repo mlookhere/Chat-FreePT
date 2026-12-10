@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { completedCheckpoint, lastAssistantMessage, lastMessageRole } from "../src/content/transcript";
+import {
+  completedCheckpoint,
+  lastAssistantMessage,
+  lastMessageRole,
+} from "../src/content/transcript";
 import { newRunState, reduce } from "../src/common/state-machine";
 import { DEFAULT_SETTINGS } from "../src/common/types";
 
@@ -48,9 +52,7 @@ describe("saved conversation recovery", () => {
   it("does not recover a different conversation or an unfinished turn", () => {
     fixture();
     expect(completedCheckpoint("c2")).toBeNull();
-    document
-      .querySelector("[data-talvt-turn-state]")
-      ?.setAttribute("data-talvt-turn-state", "running");
+    document.querySelector("[data-talvt-turn-state]")?.setAttribute("data-talvt-turn-state", "running");
     expect(completedCheckpoint("c1")).toBeNull();
   });
 

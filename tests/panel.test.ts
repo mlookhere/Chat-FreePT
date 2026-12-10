@@ -374,7 +374,6 @@ describe("integrated composer interaction", () => {
     expect(nativeHandler).not.toHaveBeenCalled();
     expect(nativeComposer().getAttribute("contenteditable")).toBe("true");
   });
-
 });
 
 describe("shared composer focus and clipboard", () => {

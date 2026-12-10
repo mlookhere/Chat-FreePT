@@ -458,10 +458,8 @@ function needsInputHtml(state: RunState): string {
   return `
     <h3>ChatGPT needs your input</h3>
     <p class="cfpt-note">${esc(state.pauseReason ?? "See the conversation for the question.")}</p>
-    <div class="cfpt-field">
-      <textarea data-ref="reply" rows="2" placeholder="Type your answer…"></textarea>
-    </div>
-    <button class="cfpt-btn cfpt-btn-primary" data-action="reply">Send reply</button>
+    <p class="cfpt-note">Use the chat composer to reply, including any files or images.</p>
+    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="reply">Reply in chat</button>
     <button class="cfpt-btn" data-action="resume">I answered in the chat — resume</button>
     <button class="cfpt-btn cfpt-btn-danger" data-action="stop">Stop</button>
   `;
@@ -472,10 +470,8 @@ function testingHtml(state: RunState): string {
     <h3>Ready for testing</h3>
     <p class="cfpt-note">${esc(state.pauseReason ?? "The project is ready for your validation.")}</p>
     ${repoLine(state)}
-    <div class="cfpt-field">
-      <textarea data-ref="reply" rows="2" placeholder="Add test results or requested changes…"></textarea>
-    </div>
-    <button class="cfpt-btn cfpt-btn-primary" data-action="reply">Send test result</button>
+    <p class="cfpt-note">Send test results or requested changes using the chat composer.</p>
+    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="reply">Reply in chat</button>
     <button class="cfpt-btn" data-action="resume">I responded in the chat — resume</button>
     <button class="cfpt-btn cfpt-btn-danger" data-action="stop">Stop</button>
   `;

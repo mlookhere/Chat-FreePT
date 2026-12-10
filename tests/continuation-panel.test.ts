@@ -94,9 +94,7 @@ describe("panel Ultra Code queue and checkpoint", () => {
       direction: 1,
     });
 
-    controls
-      .querySelector<HTMLButtonElement>('[data-action="queue-remove"][data-index="1"]')
-      ?.click();
+    controls.querySelector<HTMLButtonElement>('[data-action="queue-remove"][data-index="1"]')?.click();
     expect(onEvent).toHaveBeenCalledWith({ type: "USER_REMOVE_QUEUE", index: 1 });
 
     controls.querySelector<HTMLButtonElement>('[data-action="clearqueue"]')?.click();
@@ -171,7 +169,9 @@ describe("panel checkpoint language and terminal states", () => {
 
     expect(controls.textContent).toContain("Ready for testing");
     expect(controls.textContent).toContain("Please verify the extension in Chrome.");
-    expect(controls.querySelector('[data-ref="reply"]')).not.toBeNull();
+    expect(controls.querySelector('[data-ref="reply"]')).toBeNull();
+    controls.querySelector<HTMLButtonElement>('[data-action="reply"]')?.click();
+    expect(document.activeElement).toBe(document.getElementById("prompt-textarea"));
     expect(controls.textContent).not.toContain("TESTING");
   });
 

@@ -157,11 +157,8 @@ export class Panel {
     const sameConversation = this.lastConversationId === state.conversationId;
     this.lastConversationId = state.conversationId;
     const sections = this.panelEl.querySelectorAll<HTMLDetailsElement>("details[open]");
-    const openSections = sameConversation
-      ? Array.from(sections, (el) => el.dataset["section"])
-      : [];
+    const openSections = sameConversation ? Array.from(sections, (el) => el.dataset["section"]) : [];
     const queue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    const reply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
     const queueEditor = this.panelEl.querySelector('[data-ref="queue-editor"]');
     const queueOpen = queueEditor !== null && !queueEditor.classList.contains("cfpt-hidden");
     const active = document.activeElement;
@@ -172,9 +169,7 @@ export class Panel {
       section.open = openSections.includes(section.dataset["section"]);
     }
     const nextQueue = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    const nextReply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
     if (queue && nextQueue) nextQueue.value = queue.value;
-    if (reply && nextReply) nextReply.value = reply.value;
     if (queue && nextQueue && queueOpen) {
       this.panelEl.querySelector('[data-ref="queue-editor"]')?.classList.remove("cfpt-hidden");
     }
@@ -313,7 +308,9 @@ export class Panel {
     for (const type of ["compositionstart", "compositionupdate"]) {
       this.overlayHost.addEventListener(type, (event) => this.stopComposerPropagation(event));
     }
-    this.overlayHost.addEventListener("compositionend", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("compositionend", (event) =>
+      this.stopComposerPropagation(event),
+    );
     this.overlayHost.addEventListener("keyup", (event) => this.stopComposerPropagation(event));
     this.overlayHost.addEventListener("keydown", (event) => {
       this.stopComposerPropagation(event);
@@ -464,7 +461,7 @@ export class Panel {
         this.hooks.onEvent({ type: "COOLDOWN_ELAPSED" });
         break;
       case "reply":
-        this.sendReply();
+        (query("composer") as HTMLElement | null)?.focus();
         break;
       case "stop":
         this.stopRun(target);
@@ -549,14 +546,6 @@ export class Panel {
       repoMode: "existing",
       repoName: repo,
     });
-  }
-
-  private sendReply(): void {
-    const reply = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="reply"]');
-    const text = reply?.value ?? "";
-    if (!text.trim()) return;
-    if (reply) reply.value = "";
-    this.hooks.onEvent({ type: "USER_REPLY", text });
   }
 
   private showQueueEditor(): void {

@@ -83,7 +83,9 @@ export class RunController {
       {
         onStart: () => {
           this.onDiagnosticEvent({ kind: "watcher", detail: { event: "start" } });
-          if (this.state.status === "sending" || this.state.status === "streaming") {
+          if (this.state.status === "awaiting_user" || this.state.status === "cooldown") {
+            this.onGenerationStart();
+          } else if (this.isReplyInProgress()) {
             this.dispatch({ type: "STREAM_STARTED" });
           }
         },
