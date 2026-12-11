@@ -632,6 +632,23 @@ def check_entry_point_interpreters() -> list[str]:
     return failures
 
 
+def check_chatfreept_regressions() -> list[str]:
+    """Require nonempty regression execution, not just successful test discovery."""
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "workflow" / "test_chatfreept_ci.py")],
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+    )
+    print(result.stdout, end="")
+    print(result.stderr, end="")
+    if result.returncode != 0 or not re.search(r"Ran [1-9][0-9]* tests?", result.stderr):
+        return ["ChatGPT CI regression suite failed or executed zero tests"]
+    return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Validate the repository-owned Claude Code workflow control plane."
@@ -679,6 +696,7 @@ def main() -> int:
 
     failures += check_workflow_policy()
     failures += validate_repository()
+    failures += check_chatfreept_regressions()
 
     if args.ci and not command_exists("git"):
         failures.append("git is required in CI")
