@@ -94,16 +94,18 @@ composer **Plus** control. Select the repository, describe your idea, and start 
 
 ## Development
 
-This repository dogfoods the same CI-Pipline control plane the skill installs for users
-(vendored `.claude/`, `ci/`, `workflow/`, `scripts/`, `flow`, `.github/`):
+This repository uses the ChatGPT-native CI-Pipline control plane (`.chatfreept/`, `ci/`, `workflow/`, `scripts/`, `flow`, `.github/`). ChatGPT uses GitHub MCP for Issue, branch, PR and release operations. The local entrypoint is deterministic and does not launch another agent.
 
 ```bash
 ./scripts/bootstrap                  # once per clone: CI toolchain and git hooks
-./flow new --title "..."             # Issue, branch and worktree in one step
-# ...edit, run targeted tests...
+./flow doctor --ci                  # validate the checked-in control plane
 ./ci/run fast && ./ci/run pr         # evidence before the pull request
-./flow pr <issue>
+./flow verify-repository            # read-only verification of existing branch protection
+./flow sync-control                 # reconcile the pinned control Issue
+./flow verify-checks --evidence evidence.json # verify complete fresh exact-head evidence
 ```
+
+Use the existing work Issue and branch; do not reinitialize the repository. The local verifier does not replace protected-branch enforcement. Missing evidence blocks verification.
 
 Extension-only commands:
 
