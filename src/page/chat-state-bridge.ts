@@ -1,9 +1,11 @@
+import { conversationIdFromUrl } from "../content/navigation";
 import { extractNetworkMarker, type NetworkMarker } from "./network-marker";
 
 const BRIDGE_SOURCE = "cfpt-chat-state-bridge";
 const EVENT_VERSION = 1;
 
 let installed = false;
+const documentNonce = crypto.randomUUID();
 let requestSeq = 0;
 
 interface ChatStatePayload {
@@ -15,6 +17,7 @@ interface ChatStatePayload {
     | "generation-aborted"
     | "stream-status";
   requestId?: string;
+  conversationId?: string;
   marker?: NetworkMarker | null;
   status?: string;
   reason?: string;
@@ -35,7 +38,7 @@ function emit(payload: Omit<ChatStatePayload, "version">): void {
 
 function nextRequestId(): string {
   requestSeq += 1;
-  return `turn-${requestSeq}`;
+  return `${documentNonce}:${requestSeq}`;
 }
 
 function absoluteUrl(input: RequestInfo | URL): string {
@@ -57,25 +60,30 @@ function method(input: RequestInfo | URL, init?: RequestInit): string {
   return input instanceof Request ? input.method.toUpperCase() : "GET";
 }
 
-async function inspectConversationResponse(response: Response, requestId: string): Promise<void> {
+type RequestScope = Pick<ChatStatePayload, "requestId" | "conversationId">;
+
+async function inspectConversationResponse(
+  response: Response,
+  scope: RequestScope,
+): Promise<void> {
   try {
     const raw = await response.text();
-    emit({ event: "generation-complete", requestId, marker: extractNetworkMarker(raw) });
+    emit({ event: "generation-complete", ...scope, marker: extractNetworkMarker(raw) });
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
     emit({
       event: "generation-aborted",
-      requestId,
+      ...scope,
       reason: name || "response-read-failed",
     });
   }
 }
 
-async function inspectStreamStatus(response: Response, requestId: string): Promise<void> {
+async function inspectStreamStatus(response: Response, scope: RequestScope): Promise<void> {
   try {
     const body = (await response.json()) as { status?: unknown };
     if (typeof body.status === "string") {
-      emit({ event: "stream-status", requestId, status: body.status.toUpperCase() });
+      emit({ event: "stream-status", ...scope, status: body.status.toUpperCase() });
     }
   } catch {
     // Status polling is only a fallback signal.
@@ -93,21 +101,23 @@ function install(): void {
     const requestId = nextRequestId();
     const isConversation = verb === "POST" && path === "/backend-api/f/conversation";
     const isStop = verb === "POST" && path === "/backend-api/stop_conversation";
-    const isStreamStatus =
-      verb === "GET" && /\/backend-api\/conversation\/[^/]+\/stream_status$/.test(path);
+    const statusConversation = /\/backend-api\/conversation\/([^/]+)\/stream_status$/.exec(path);
+    const isStreamStatus = verb === "GET" && Boolean(statusConversation);
+    const conversationId = statusConversation?.[1] ?? conversationIdFromUrl(location.href);
+    const scope: RequestScope = { requestId, ...(conversationId ? { conversationId } : {}) };
 
-    if (isConversation) emit({ event: "generation-start", requestId });
-    if (isStop) emit({ event: "generation-interrupted", requestId, reason: "stop_conversation" });
+    if (isConversation) emit({ event: "generation-start", ...scope });
+    if (isStop) emit({ event: "generation-interrupted", ...scope, reason: "stop_conversation" });
 
     try {
       const response = await nativeFetch(input, init);
-      if (isConversation) void inspectConversationResponse(response.clone(), requestId);
-      if (isStreamStatus) void inspectStreamStatus(response.clone(), requestId);
+      if (isConversation) void inspectConversationResponse(response.clone(), scope);
+      if (isStreamStatus) void inspectStreamStatus(response.clone(), scope);
       return response;
     } catch (error) {
       if (isConversation) {
         const name = error instanceof Error ? error.name : "fetch-failed";
-        emit({ event: "generation-aborted", requestId, reason: name });
+        emit({ event: "generation-aborted", ...scope, reason: name });
       }
       throw error;
     }

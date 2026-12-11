@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
         | "generation-aborted"
         | "stream-status";
       requestId?: string;
+      conversationId?: string;
       marker?: { status: string; version: number; text: string } | null;
       status?: string;
       reason?: string;

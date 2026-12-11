@@ -139,7 +139,9 @@ describe("state persistence context", () => {
     expect(recovered.state.status).toBe("cooldown");
     expect(recovered.effects).toContainEqual({ do: "startCooldown", ms: 1000 });
   });
+});
 
+describe("state machine permission boundary", () => {
   it("requires manual approval and preserves deliberate pauses", () => {
     const interrupted = reduce(
       toStreaming(start()),
@@ -150,12 +152,8 @@ describe("state persistence context", () => {
     expect(waiting.state.status).toBe("paused");
     expect(waiting.state.lastLifecycleSignal).toBe("permission-required");
     expect(waiting.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
-    expect(reduce(waiting.state, { type: "RECOVERY_CONTINUE" }, settings).state).toBe(
-      waiting.state,
-    );
-    expect(reduce(waiting.state, { type: "STREAM_STARTED" }, settings).state.status).toBe(
-      "streaming",
-    );
+    expect(reduce(waiting.state, { type: "RECOVERY_CONTINUE" }, settings).state).toBe(waiting.state);
+    expect(reduce(waiting.state, { type: "STREAM_STARTED" }, settings).state.status).toBe("streaming");
 
     const manuallyPaused = reduce(toStreaming(start()), { type: "USER_PAUSE" }, settings).state;
     expect(reduce(manuallyPaused, { type: "PERMISSION_REQUIRED" }, settings).state).toBe(

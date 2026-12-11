@@ -301,6 +301,7 @@ export class RunController {
   }
 
   private isObsoleteNetworkEvent(event: ChatStateEvent): boolean {
+    if (event.conversationId && event.conversationId !== this.state.conversationId) return true;
     if (event.event !== "generation-complete" && event.event !== "generation-aborted") {
       return false;
     }

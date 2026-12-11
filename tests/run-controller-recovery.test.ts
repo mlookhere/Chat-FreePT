@@ -252,6 +252,43 @@ describe("RunController network lifecycle", () => {
   });
 });
 
+describe("RunController network conversation isolation", () => {
+  it("rejects lifecycle signals scoped to another conversation", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    emitChatState({
+      version: 1,
+      event: "generation-start",
+      conversationId: "c1",
+      requestId: "active",
+    });
+    emitChatState({
+      version: 1,
+      event: "generation-interrupted",
+      conversationId: "foreign",
+    });
+    emitChatState({
+      version: 1,
+      event: "generation-complete",
+      conversationId: "foreign",
+      requestId: "active",
+      marker: { status: "CONTINUE", version: 1, text: "CHATFREEPT_STATUS: Continue" },
+    });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(controller.state.status).toBe("streaming");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    emitChatState({
+      version: 1,
+      event: "generation-complete",
+      conversationId: "c1",
+      requestId: "active",
+      marker: { status: "CONTINUE", version: 1, text: "CHATFREEPT_STATUS: Continue" },
+    });
+    expect(controller.state.status).toBe("cooldown");
+    controller.dispose();
+  });
+});
+
 describe("RunController network completion reconciliation", () => {
   it("ignores completion and abort events from a superseded network request", () => {
     const controller = makeController(streamingState());

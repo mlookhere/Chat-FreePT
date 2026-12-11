@@ -10,6 +10,7 @@ export interface ChatStateEvent {
     | "generation-aborted"
     | "stream-status";
   requestId?: string;
+  conversationId?: string;
   marker?: {
     status: string;
     version: number;
