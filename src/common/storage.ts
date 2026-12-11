@@ -85,7 +85,7 @@ export async function deleteRun(conversationId: string): Promise<void> {
 }
 
 async function requestTabLock(
-  operation: "acquire" | "heartbeat" | "release" | "save" | "adopt",
+  operation: "acquire" | "heartbeat" | "release" | "save" | "adopt" | "rollover",
   conversationId: string,
   nonce: string,
   snapshot?: RunState,
@@ -106,6 +106,16 @@ async function requestTabLock(
 /** Save and renew ownership in the same serialized worker operation. */
 export function saveOwnedRun(state: RunState, nonce: string): Promise<boolean> {
   return requestTabLock("save", state.conversationId, nonce, normalizeRunRepositoryState(state));
+}
+
+/** Create a handoff checkpoint only while the source conversation is owned. */
+export function saveOwnedHandoff(
+  sourceConversationId: string,
+  state: RunState,
+  nonce: string,
+): Promise<boolean> {
+  const snapshot = normalizeRunRepositoryState(state);
+  return requestTabLock("rollover", sourceConversationId, nonce, snapshot);
 }
 
 export function acquireTabLock(conversationId: string, nonce: string): Promise<boolean> {

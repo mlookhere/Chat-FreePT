@@ -157,8 +157,8 @@ export class RunController {
   }
 
   /** Serialize storage writes and append one final snapshot before navigation/disposal. */
-  async flushState(): Promise<void> {
-    await this.persistState(this.state);
+  flushState(): Promise<boolean> {
+    return this.persistState(this.state);
   }
 
   private persistState(state: RunState, retry = false): Promise<boolean> {

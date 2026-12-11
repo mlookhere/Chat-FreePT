@@ -8,7 +8,7 @@ import {
   loadRun,
   loadSettings,
   releaseTabLock,
-  saveRun,
+  saveOwnedHandoff,
   saveOwnedRun,
 } from "../common/storage";
 import type { RunState, Settings } from "../common/types";
@@ -136,21 +136,27 @@ function startHeartbeat(): void {
 }
 
 async function rolloverConversation(state: RunState): Promise<void> {
-  if (contextGuard.invalidated || !state.repo) return;
-
-  const sourceConversationId = currentConvId;
-  const nextConversationId = `pending:${crypto.randomUUID()}`;
-  const nextState = prepareConversationHandoff(state, nextConversationId, Date.now());
+  const ctl = controller;
+  if (contextGuard.invalidated || !state.repo || !ctl) return;
+  const sourceConversationId = state.conversationId;
+  const sourceUrl = location.href;
+  if (sourceConversationId !== currentConvId) return;
 
   try {
-    await controller?.flushState();
-    await saveRun(nextState);
+    if (!(await ctl.flushState())) return;
+    if (controller !== ctl || location.href !== sourceUrl) return;
+    const nextConversationId = `pending:${crypto.randomUUID()}`;
+    const nextState = prepareConversationHandoff(ctl.state, nextConversationId, Date.now());
+    if (!(await saveOwnedHandoff(sourceConversationId, nextState, tabNonce))) return;
+    if (controller !== ctl || location.href !== sourceUrl) return;
     rememberRollover(nextConversationId);
+    ctl.dispose();
+    controller = null;
     stopHeartbeat();
     stopTakeoverRetry();
     await releaseOwnedLock(sourceConversationId);
-    if (contextGuard.invalidated) return;
-    window.location.assign(freshConversationUrl(location.href));
+    if (contextGuard.invalidated || location.href !== sourceUrl) return;
+    window.location.assign(freshConversationUrl(sourceUrl));
   } catch (error) {
     reportAsyncFailure("automatic conversation handoff failed", error);
   }

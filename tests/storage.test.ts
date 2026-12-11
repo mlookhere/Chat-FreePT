@@ -376,3 +376,30 @@ describe("conversation ownership", () => {
     expect(await storage.acquireTabLock("real-id", "tab-c")).toBe(false);
   });
 });
+
+describe("owned rollover checkpoints", () => {
+  it("creates a successor without removing the source or locking out the new document", async () => {
+    const source = newRunState("source", 1);
+    const next = { ...source, conversationId: "pending:next", handoffPending: true };
+    await storage.acquireTabLock("source", "tab-a");
+    await storage.saveOwnedRun(source, "tab-a");
+    expect(await storage.saveOwnedHandoff("source", next, "tab-a")).toBe(true);
+    expect(await storage.loadRun("source")).toEqual(source);
+    expect(await storage.loadRun("pending:next")).toEqual(next);
+    expect(await storage.acquireTabLock("pending:next", "new-document")).toBe(true);
+  });
+
+  it("refuses a stale source owner and preserves existing successor data", async () => {
+    const source = newRunState("source", 1);
+    const next = { ...source, conversationId: "pending:next", handoffPending: true };
+    await storage.acquireTabLock("source", "tab-a");
+    stores.local["cfpt:lock:source"] = { nonce: "tab-a", at: Date.now() - 60_000 };
+    await storage.acquireTabLock("source", "tab-b");
+    expect(await storage.saveOwnedHandoff("source", next, "tab-a")).toBe(false);
+    expect(await storage.loadRun("pending:next")).toBeNull();
+    await storage.saveRun(next);
+    const changed = { ...next, idea: "overwrite attempt" };
+    expect(await storage.saveOwnedHandoff("source", changed, "tab-b")).toBe(false);
+    expect(await storage.loadRun("pending:next")).toEqual(next);
+  });
+});
