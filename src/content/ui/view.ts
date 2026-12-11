@@ -1,4 +1,4 @@
-import { queuedMessages } from "../../common/state-machine";
+import { canResolvePendingQueue, queuedMessages } from "../../common/state-machine";
 import type { RunState } from "../../common/types";
 import type { DiagnosticsStatus } from "../diagnostics";
 import { healthCheck } from "../selectors";
@@ -33,6 +33,8 @@ const LIFECYCLE_LABEL: Record<string, string> = {
   "conversation-handoff-started": "New conversation started",
   "interruption-resumed": "Interruption resumed",
   "interruption-recovered": "Interruption recovered",
+  "checkpoint-restored": "Existing conversation detected",
+  "checkpoint-resumed": "Existing project resumed",
 };
 
 function humanizeToken(value: string): string {
@@ -55,7 +57,7 @@ function lifecycleLabel(signal: string): string {
 function esc(text: string): string {
   const div = document.createElement("div");
   div.textContent = text;
-  return div.innerHTML;
+  return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function canQueueNext(state: RunState): boolean {
@@ -99,62 +101,100 @@ export function launcherState(state: RunState): string {
 }
 
 export function panelViewKey(state: RunState, passive: boolean): string {
-  return [
+  return JSON.stringify([
     state.phase,
     state.status,
-    state.pauseReason ?? "",
-    state.repo ?? "",
-    state.repoName,
-    state.idea,
-    state.lastUserText ?? "",
-    state.lastMarker?.status ?? "",
-    state.lastMarker?.item ?? "",
-    state.lastMarker?.url ?? "",
-    state.lastLifecycleSignal ?? "",
-    queuedMessages(state).join("\u001f"),
-    String(passive),
-  ].join("|");
+    state.pauseReason,
+    state.errorCode,
+    state.planSummary,
+    state.status === "idle" ? state.idea : "",
+    state.repo,
+    state.lastUserText,
+    checkpointViewKey(state.lastMarker),
+    state.lastLifecycleSignal,
+    queuedMessages(state),
+    state.pendingQueuedUserText,
+    passive,
+  ]);
 }
 
-export function renderPanelShell(body: string): string {
-  return `
-    <div class="cfpt-panel-head">
-      <strong>Chat FreePT</strong>
-      <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
-    </div>
-    <div class="cfpt-body">${body}</div>
-  `;
+function checkpointViewKey(marker: RunState["lastMarker"]): unknown[] {
+  if (!marker) return [];
+  return [
+    marker.status,
+    marker.item,
+    marker.note,
+    marker.url,
+    marker.branch,
+    marker.issue,
+    marker.pr,
+    marker.ci,
+    marker.checks,
+    marker.actions,
+  ];
 }
 
 export function renderPanelBody(state: RunState, passive: boolean): string {
-  const health = healthCheck();
-  const showHealthWarning =
-    state.status === "error" &&
-    state.errorCode === "composer-insert-failed" &&
-    health.missing.length > 0;
-  const warning = showHealthWarning
-    ? `<div class="cfpt-warn">ChatGPT's page structure changed — missing: ${esc(
-        health.missing.join(", "),
-      )}. Auto-run cannot operate until the extension is updated.</div>`
-    : "";
+  const running =
+    !passive && ["inserting", "sending", "streaming", "cooldown"].includes(state.status);
+  const content = passive ? passiveHtml(state) : running ? "" : statusBodyHtml(state);
+  const note = state.lastMarker?.note;
+  return `
+    ${toolbarHtml(state, passive, running)}
+    <div class="cfpt-body">
+      ${healthWarningHtml(state)}
+      ${content}
+      ${note ? `<p class="cfpt-latest-note" title="${esc(note)}">${esc(note)}</p>` : ""}
+      <div class="cfpt-drawers">${drawersHtml(state, passive, running)}</div>
+    </div>
+  `;
+}
 
-  if (passive) {
-    return (
-      warning +
-      passiveHtml(state) +
-      conversationContextHtml(state) +
-      checkpointHtml(state) +
-      diagnosticsHtml()
-    );
-  }
-  return (
-    warning +
-    automationControlsHtml(state) +
-    statusBodyHtml(state) +
-    conversationContextHtml(state) +
-    checkpointHtml(state) +
-    diagnosticsHtml()
-  );
+function healthWarningHtml(state: RunState): string {
+  if (state.status !== "error" || state.errorCode !== "composer-insert-failed") return "";
+  const { missing } = healthCheck();
+  if (!missing.length) return "";
+  return `<div class="cfpt-warn">ChatGPT's page structure changed — missing: ${esc(
+    missing.join(", "),
+  )}. Auto-run cannot operate until the extension is updated.</div>`;
+}
+
+function toolbarHtml(state: RunState, passive: boolean, running: boolean): string {
+  const repo = esc(state.repo ?? "No repository selected");
+  const item = state.lastMarker?.item;
+  return `
+    <div class="cfpt-panel-head">
+      <strong>Chat FreePT</strong>
+      <div class="cfpt-summary">
+        <span class="cfpt-repo" title="${repo}">${repo}</span>
+        <span class="cfpt-chip">${esc(phaseLabel(state.phase))}</span>
+        <span class="cfpt-chip" title="Assistant-reported CI; not independently verified">CI: ${esc(state.lastMarker?.ci ?? "Unknown")}</span>
+        ${passive ? "" : '<span class="cfpt-chip" title="Chat FreePT keeps the project moving automatically">Continuous mode</span>'}
+        ${item ? `<span class="cfpt-chip" title="${esc(item)}">${esc(item)}</span>` : ""}
+      </div>
+      ${running ? runningHtml(state) : ""}
+      <button class="cfpt-panel-close" type="button" data-action="close" aria-label="Collapse Chat FreePT controls">${airplaneSvg()}<span>Hide</span></button>
+    </div>
+  `;
+}
+
+function drawersHtml(state: RunState, passive: boolean, running: boolean): string {
+  const context = conversationContextHtml(state);
+  const checkpoint = checkpointHtml(state);
+  return [
+    passive ? "" : automationControlsHtml(state),
+    running ? detailHtml("activity", "Activity", activityHtml()) : "",
+    context ? detailHtml("context", "Last user message", context) : "",
+    checkpoint ? detailHtml("checkpoint", "Checkpoint", checkpoint) : "",
+    detailHtml("diagnostics", "Diagnostics", diagnosticsHtml()),
+  ].join("");
+}
+
+function detailHtml(id: string, label: string, body: string): string {
+  return `<details class="cfpt-detail" data-section="${id}">
+    <summary>${esc(label)}</summary>
+    <div class="cfpt-detail-body">${body}</div>
+  </details>`;
 }
 
 export function updatePanelDynamic(
@@ -190,6 +230,10 @@ export function updatePanelDynamic(
 }
 
 export function updateDiagnosticsDom(panel: HTMLElement, status: DiagnosticsStatus): void {
+  const summary = panel.querySelector<HTMLElement>('[data-section="diagnostics"] > summary');
+  if (summary) {
+    summary.textContent = status.recording ? `Diagnostics · ${status.records}` : "Diagnostics";
+  }
   const line = panel.querySelector<HTMLElement>('[data-ref="diagnostics-status"]');
   if (line) line.textContent = diagnosticsStatusText(status);
 
@@ -220,7 +264,7 @@ function statusBodyHtml(state: RunState): string {
     case "sending":
     case "streaming":
     case "cooldown":
-      return runningHtml(state);
+      return "";
     case "awaiting_user":
       if (state.phase === "testing") return testingHtml(state);
       return state.phase === "plan_ready" ? planReadyHtml(state) : needsInputHtml(state);
@@ -236,15 +280,40 @@ function statusBodyHtml(state: RunState): string {
 
 function automationControlsHtml(state: RunState): string {
   const queue = queuedMessages(state);
-  const queueControls =
-    canQueueNext(state) || queue.length > 0 ? queueControlsHtml(queue, canQueueNext(state)) : "";
-  return `
-    <div class="cfpt-field">
-      <strong>Continuous mode</strong>
-      <p class="cfpt-note">Chat FreePT keeps the project moving automatically. It waits only when ChatGPT needs you, reaches testing, or finishes.</p>
-      ${queueControls}
-    </div>
-  `;
+  const pending = state.pendingQueuedUserText;
+  if (!canQueueNext(state) && queue.length === 0 && !pending) return "";
+  const delivery = pending
+    ? `<p class="cfpt-note"><strong>Delivery pending:</strong> ${esc(pending)}</p>${queueResolutionHtml(state)}`
+    : "";
+  return detailHtml(
+    "queue",
+    `Message queue · ${queue.length + Number(Boolean(pending))}`,
+    delivery + queueControlsHtml(queue, canQueueNext(state)),
+  );
+}
+
+function queueResolutionHtml(state: RunState): string {
+  if (!canResolvePendingQueue(state)) return "";
+  return `<p class="cfpt-note">Check the chat before choosing whether this message was delivered.</p>
+    <button class="cfpt-btn" type="button" data-action="queue-delivered">Already sent</button>
+    <button class="cfpt-btn" type="button" data-action="queue-retry">Return to queue</button>`;
+}
+
+function checkpointLink(value: string): string {
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol === "https:" &&
+      url.hostname === "github.com" &&
+      !url.username &&
+      !url.password
+    ) {
+      return `<a class="cfpt-link" href="${esc(url.href)}" target="_blank" rel="noreferrer noopener">${esc(value)}</a>`;
+    }
+  } catch {
+    // Unverified or malformed URLs are displayed as text, never as clickable links.
+  }
+  return esc(value);
 }
 
 function checkpointHtml(state: RunState): string {
@@ -253,17 +322,26 @@ function checkpointHtml(state: RunState): string {
   const marker = state.lastMarker?.status ? markerLabel(state.lastMarker.status) : "None";
   const item = state.lastMarker?.item ?? "None";
   const lifecycle = state.lastLifecycleSignal ? lifecycleLabel(state.lastLifecycleSignal) : "None";
-  const markerUrl = state.lastMarker?.url ?? "";
-  const url = /^https:\/\/github\.com\//i.test(markerUrl)
-    ? `<a class="cfpt-link" href="${esc(markerUrl)}" target="_blank" rel="noreferrer noopener">${esc(markerUrl)}</a>`
-    : esc(markerUrl || "None");
+  const metadata = state.lastMarker;
+  const links = [
+    ["Issue", metadata?.issue],
+    ["PR", metadata?.pr],
+    ["Actions", metadata?.actions],
+    ["Reference", metadata?.url],
+  ]
+    .filter((entry) => Boolean(entry[1]))
+    .map(([label, url]) => `<p class="cfpt-note">${label}: ${checkpointLink(url ?? "")}</p>`)
+    .join("");
   return `
     <div class="cfpt-field" data-ref="checkpoint">
       <strong>Ultra Code checkpoint</strong>
       <p class="cfpt-note">Repo: ${esc(state.repo)}</p>
       <p class="cfpt-note">Phase: ${esc(phaseLabel(state.phase))} · Item: ${esc(item)} · Marker: ${esc(marker)}</p>
       <p class="cfpt-note">Queue: ${queueDepth} · Last lifecycle: ${esc(lifecycle)}</p>
-      <p class="cfpt-note">CI / PR: ${url}</p>
+      <p class="cfpt-note">Branch: ${esc(metadata?.branch ?? "Unknown")}</p>
+      <p class="cfpt-note">CI (reported): ${esc(metadata?.ci ?? "Unknown")}</p>
+      ${metadata?.checks ? `<p class="cfpt-note">Checks: ${esc(metadata.checks)}</p>` : ""}
+      ${links}
     </div>
   `;
 }
@@ -295,17 +373,11 @@ function queueControlsHtml(queue: string[], allowAdd: boolean): string {
     .join("");
   return `
     <div class="cfpt-field">
-      <strong>Message queue · ${queue.length}</strong>
-      <p class="cfpt-note">Queued messages run FIFO before the next automatic continuation.</p>
+      <p class="cfpt-note">Write in chat, then queue the draft for the next safe turn. Send attachments directly in chat.</p>
       ${items}
-      ${allowAdd ? '<button class="cfpt-btn" type="button" data-action="showqueue">Add queued message</button>' : ""}
+      ${allowAdd ? '<button class="cfpt-btn cfpt-btn-primary" type="button" data-action="savequeue">Queue chat draft</button>' : ""}
       ${queue.length > 0 ? '<button class="cfpt-btn" type="button" data-action="clearqueue">Clear all</button>' : ""}
-      <div class="cfpt-field cfpt-hidden" data-ref="queue-editor">
-        <label>Queued user message</label>
-        <textarea data-ref="queue-next" rows="3" placeholder="Send this at the next safe turn boundary…"></textarea>
-        <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="savequeue">Add to queue</button>
-        <button class="cfpt-btn" type="button" data-action="hidequeue">Cancel</button>
-      </div>
+      <p class="cfpt-note" data-ref="queue-save-status" role="status"></p>
     </div>`;
 }
 
@@ -347,32 +419,35 @@ function ideaFormHtml(state: RunState): string {
   return `
     <h3>What should ChatGPT build for you?</h3>
     ${repoField}
-    <div class="cfpt-field">
-      <textarea data-ref="idea" rows="6" placeholder="Describe the project you want built…">${esc(
-        state.idea,
-      )}</textarea>
-    </div>
-    <p class="cfpt-note">Chat FreePT uses this repository as the durable project state and verifies access before work begins.</p>
+    <p class="cfpt-note">Describe your project in the native chat composer, then start planning.</p>
+    ${state.idea.trim() ? `<p class="cfpt-message-preview">Saved brief: ${esc(state.idea)}</p><button class="cfpt-btn" type="button" data-action="startsaved">Start saved brief</button>` : ""}
+    <p class="cfpt-note" data-ref="brief-error" role="status"></p>
     <button class="cfpt-btn" type="button" data-action="setup-open">Repository setup</button>
-    <button class="cfpt-btn cfpt-btn-primary" data-action="start">Start planning</button>
+    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="start">Start planning</button>
   `;
 }
 
 function runningHtml(state: RunState): string {
   const sendNow =
     state.status === "cooldown"
-      ? '<button class="cfpt-btn" data-action="sendnow">Send now</button>'
+      ? '<button class="cfpt-btn" type="button" data-action="sendnow">Send now</button>'
       : "";
   return `
-    <div class="cfpt-status-line"><span class="cfpt-spinner"></span>
-      <strong data-ref="statusline">${esc(statusLabel(state.status))}</strong>
+    <div class="cfpt-runbar">
+      <div class="cfpt-status-line"><span class="cfpt-spinner"></span>
+        <strong data-ref="statusline">${esc(statusLabel(state.status))}</strong>
+      </div>
+      <div class="cfpt-run-actions">
+        ${sendNow}
+        <button class="cfpt-btn" type="button" data-action="pause">Pause</button>
+        <button class="cfpt-btn cfpt-btn-danger" type="button" data-action="stop">Stop</button>
+      </div>
     </div>
-    <div class="cfpt-counters" data-ref="counters"></div>
-    <div class="cfpt-log" data-ref="log"></div>
-    ${sendNow}
-    <button class="cfpt-btn" data-action="pause">Pause</button>
-    <button class="cfpt-btn cfpt-btn-danger" data-action="stop">Stop</button>
   `;
+}
+
+function activityHtml(): string {
+  return '<div class="cfpt-counters" data-ref="counters"></div><div class="cfpt-log" data-ref="log"></div>';
 }
 
 function planReadyHtml(state: RunState): string {
@@ -389,11 +464,9 @@ function needsInputHtml(state: RunState): string {
   return `
     <h3>ChatGPT needs your input</h3>
     <p class="cfpt-note">${esc(state.pauseReason ?? "See the conversation for the question.")}</p>
-    <div class="cfpt-field">
-      <textarea data-ref="reply" rows="4" placeholder="Type your answer…"></textarea>
-    </div>
-    <button class="cfpt-btn cfpt-btn-primary" data-action="reply">Send reply</button>
-    <button class="cfpt-btn" data-action="resume">I answered in the chat — resume</button>
+    <p class="cfpt-note">Use the chat composer to reply, including any files or images.</p>
+    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="reply">Reply in chat</button>
+    <button class="cfpt-btn" data-action="resume">Resume / re-check chat</button>
     <button class="cfpt-btn cfpt-btn-danger" data-action="stop">Stop</button>
   `;
 }
@@ -403,11 +476,9 @@ function testingHtml(state: RunState): string {
     <h3>Ready for testing</h3>
     <p class="cfpt-note">${esc(state.pauseReason ?? "The project is ready for your validation.")}</p>
     ${repoLine(state)}
-    <div class="cfpt-field">
-      <textarea data-ref="reply" rows="4" placeholder="Add test results or requested changes…"></textarea>
-    </div>
-    <button class="cfpt-btn cfpt-btn-primary" data-action="reply">Send test result</button>
-    <button class="cfpt-btn" data-action="resume">I responded in the chat — resume</button>
+    <p class="cfpt-note">Send test results or requested changes using the chat composer.</p>
+    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="reply">Reply in chat</button>
+    <button class="cfpt-btn" data-action="resume">Resume / re-check chat</button>
     <button class="cfpt-btn cfpt-btn-danger" data-action="stop">Stop</button>
   `;
 }
@@ -420,7 +491,7 @@ function pausedHtml(state: RunState): string {
   return `
     <h3>${state.status === "error" ? "Paused on a problem" : "Paused"}</h3>
     <p class="cfpt-note">${esc(state.pauseReason ?? "")}</p>
-    <div class="cfpt-log" data-ref="log"></div>
+    ${detailHtml("activity", "Activity", '<div class="cfpt-log" data-ref="log"></div>')}
     ${handoff}
     <button class="cfpt-btn cfpt-btn-primary" data-action="resume">Resume</button>
     <button class="cfpt-btn cfpt-btn-danger" data-action="stop">Stop</button>

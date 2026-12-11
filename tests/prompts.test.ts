@@ -129,6 +129,13 @@ describe("marker block", () => {
     expect(MARKER_BLOCK).toContain("Never omit the block");
   });
 
+  it("requests real CI evidence and all checkpoint fields", () => {
+    for (const field of ["BRANCH", "ISSUE", "PR", "CI", "CHECKS", "ACTIONS"]) {
+      expect(MARKER_BLOCK).toContain(`${field}:`);
+    }
+    expect(MARKER_BLOCK).toContain("never invent URLs or check results");
+  });
+
   it("uses normal-language status values", () => {
     expect(MARKER_BLOCK).toContain("Needs input");
     expect(MARKER_BLOCK).toContain("Plan ready");

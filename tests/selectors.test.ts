@@ -267,3 +267,40 @@ describe("active conversation isolation", () => {
     expect(query("composer")).not.toBeNull();
   });
 });
+
+describe("current virtualized transcript", () => {
+  it("finds the current native message nodes and transcript without legacy attributes", () => {
+    document.body.innerHTML = `
+      <main data-app-shell-active-page="true">
+        <div data-rail-chat-transcript="true">
+          <div data-turn-key="turn-1">
+            <div data-user-message-bubble>Continue work</div>
+            <div data-talvt-turn-state="complete">
+              <div data-chatgpt-assistant-response>Checkpoint</div>
+            </div>
+          </div>
+        </div>
+        <form data-chatgpt-composer>
+          <div data-composer-input><div role="textbox" contenteditable="true"></div></div>
+        </form>
+      </main>`;
+    expect(queryLast("assistantMessage")?.textContent).toBe("Checkpoint");
+    expect(queryLast("userMessage")?.textContent).toBe("Continue work");
+    expect(query("conversationRoot")?.hasAttribute("data-rail-chat-transcript")).toBe(true);
+    expect(query("composer")?.getAttribute("role")).toBe("textbox");
+  });
+});
+
+describe("native editable target", () => {
+  it("prefers the editable child of a noneditable textbox wrapper", () => {
+    document.body.innerHTML = `
+      <form data-chatgpt-composer>
+        <div data-composer-input>
+          <div role="textbox" contenteditable="false">
+            <div contenteditable="true" id="editor"></div>
+          </div>
+        </div>
+      </form>`;
+    expect(query("composer")?.id).toBe("editor");
+  });
+});

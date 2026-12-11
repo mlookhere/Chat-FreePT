@@ -4,12 +4,12 @@ import { isActive, newRunState, prepareConversationHandoff } from "../common/sta
 import {
   acquireTabLock,
   adoptConversationOwnership,
-  deleteRun,
   heartbeatTabLock,
   loadRun,
   loadSettings,
   releaseTabLock,
-  saveRun,
+  saveOwnedHandoff,
+  saveOwnedRun,
 } from "../common/storage";
 import type { RunState, Settings } from "../common/types";
 import type { ContentRequest } from "../common/types";
@@ -136,23 +136,55 @@ function startHeartbeat(): void {
 }
 
 async function rolloverConversation(state: RunState): Promise<void> {
-  if (contextGuard.invalidated || !state.repo) return;
-
-  const sourceConversationId = currentConvId;
-  const nextConversationId = `pending:${crypto.randomUUID()}`;
-  const nextState = prepareConversationHandoff(state, nextConversationId, Date.now());
+  const ctl = controller;
+  if (contextGuard.invalidated || !state.repo || !ctl) return;
+  const sourceConversationId = state.conversationId;
+  const sourceUrl = location.href;
+  if (sourceConversationId !== currentConvId) return;
 
   try {
-    await controller?.flushState();
-    await saveRun(nextState);
+    if (!(await ctl.flushState())) return;
+    if (controller !== ctl || location.href !== sourceUrl) return;
+    const nextConversationId = `pending:${crypto.randomUUID()}`;
+    const nextState = prepareConversationHandoff(ctl.state, nextConversationId, Date.now());
+    if (!(await saveOwnedHandoff(sourceConversationId, nextState, tabNonce))) return;
+    if (controller !== ctl || location.href !== sourceUrl) return;
     rememberRollover(nextConversationId);
+    ctl.dispose();
+    controller = null;
     stopHeartbeat();
     stopTakeoverRetry();
     await releaseOwnedLock(sourceConversationId);
-    if (contextGuard.invalidated) return;
-    window.location.assign(freshConversationUrl(location.href));
+    if (contextGuard.invalidated || location.href !== sourceUrl) return;
+    window.location.assign(freshConversationUrl(sourceUrl));
   } catch (error) {
     reportAsyncFailure("automatic conversation handoff failed", error);
+  }
+}
+
+async function authorizeCurrentSend(): Promise<boolean> {
+  const conversationId = currentConvId;
+  const ctl = controller;
+  const started = Date.now();
+  const href = location.href;
+  const urlConv = conversationIdFromUrl(href);
+  if (urlConv && urlConv !== conversationId) return false;
+  try {
+    if (!(await heartbeatTabLock(conversationId, tabNonce))) {
+      loseOwnership(conversationId);
+      return false;
+    }
+    return (
+      !contextGuard.invalidated &&
+      ctl !== null &&
+      controller === ctl &&
+      currentConvId === conversationId &&
+      location.href === href &&
+      Date.now() - started < HEARTBEAT_MS
+    );
+  } catch (error) {
+    reportAsyncFailure("send ownership check failed", error);
+    return false;
   }
 }
 
@@ -171,13 +203,19 @@ function startController(state: RunState, settings: Settings): void {
     onConversationHandoff: (handoffState) => rolloverConversation(handoffState),
     onContextInvalidated: () => contextGuard.invalidate(),
     onDiagnosticEvent: (event) => diagnostics.recordControllerEvent(event),
+    saveSnapshot: async (snapshot) => {
+      if (await saveOwnedRun(snapshot, tabNonce)) return;
+      loseOwnership(snapshot.conversationId);
+      throw new Error("conversation ownership lost; snapshot not saved");
+    },
+    authorizeSend: authorizeCurrentSend,
     withComposerAccess: async (task) => {
       if (panel) return panel.withNativeComposerAccess(task);
       return task();
     },
   });
   controller = ctl;
-  panel?.render(state);
+  panel?.render(ctl.state);
 
   if (state.handoffPending) {
     log.info("resuming project in a new conversation");
@@ -253,6 +291,7 @@ async function tryTakeover(conversationId: string): Promise<void> {
 function loseOwnership(conversationId: string): void {
   if (contextGuard.invalidated || !controller || conversationId !== currentConvId) return;
   const state = controller.state;
+  if (state.conversationId !== conversationId) return;
   log.info("conversation ownership moved to another tab; becoming passive");
   enterPassive(state);
 }
@@ -265,8 +304,8 @@ async function initConversation(convId: string): Promise<void> {
   currentConvId = convId;
 
   const settings = await loadSettings();
-  const state = (await loadRun(convId)) ?? newRunState(convId, Date.now());
   const locked = await acquireTabLock(convId, tabNonce);
+  const state = (await loadRun(convId)) ?? newRunState(convId, Date.now());
   if (contextGuard.invalidated) return;
   if (!locked) {
     log.info("another tab is driving this conversation; staying passive");
@@ -306,7 +345,7 @@ async function activateComposerPage(): Promise<void> {
   if (contextGuard.invalidated || chatGptPageMode(location.href) !== "composer" || panel) return;
 
   panel = new Panel({
-    onEvent: (event) => controller?.dispatch(event),
+    onEvent: (event, draft) => controller?.dispatch(event, draft),
     getHandoffPrompt: () => (controller ? buildHandoffPrompt(controller.state) : ""),
     getDiagnosticsStatus: () => diagnostics.status,
     onDiagnosticsStart: () => diagnostics.start(),
@@ -328,7 +367,9 @@ async function onComposerNavigate(href: string): Promise<void> {
 
     let migrated;
     try {
-      migrated = await adoptConversationOwnership(ctl.state, urlConv, tabNonce);
+      migrated = await ctl.transferConversationId((snapshot) =>
+        adoptConversationOwnership(snapshot, urlConv, tabNonce),
+      );
     } catch (error) {
       if (contextGuard.handle(error)) return;
       log.warn("failed to adopt permanent conversation id", error);
@@ -351,9 +392,7 @@ async function onComposerNavigate(href: string): Promise<void> {
     }
 
     currentConvId = urlConv;
-    ctl.state = migrated;
     await ctl.flushState();
-    await deleteRun(pendingId);
     clearRollover(pendingId);
     panel?.render(ctl.state);
     startHeartbeat();
@@ -396,8 +435,10 @@ function installLifecycleListeners(): void {
     stopHeartbeat();
     stopNavigation?.();
     stopNavigation = undefined;
-    void controller?.flushState();
-    void releaseOwnedLock(currentConvId);
+    const conversationId = currentConvId;
+    void disposeControllerPersisted()
+      .then(() => releaseOwnedLock(conversationId))
+      .catch((error) => reportAsyncFailure("pagehide checkpoint failed", error));
   });
 
   stopNavigation = watchNavigation((href) => {

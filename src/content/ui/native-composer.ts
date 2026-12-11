@@ -1,4 +1,5 @@
 import { query } from "../selectors";
+import { NATIVE_COMPOSER_CSS } from "./styles";
 
 function themeValue(styles: CSSStyleDeclaration[], names: string[]): string {
   for (const name of names) {
@@ -32,11 +33,27 @@ function effectiveBackground(element: HTMLElement): string {
 
 /** Extends the native composer without changing native editability. */
 export class NativeComposerHost {
-  constructor(private readonly overlayHost: HTMLElement) {}
+  private layoutForm: HTMLFormElement | null = null;
+  private layoutSurface: HTMLElement | null = null;
+  private readonly layoutStyle = document.createElement("style");
+
+  constructor(private readonly overlayHost: HTMLElement) {
+    this.layoutStyle.textContent = NATIVE_COMPOSER_CSS;
+    document.head.appendChild(this.layoutStyle);
+  }
+
+  dispose(): void {
+    this.layoutForm?.removeAttribute("data-cfpt-wide");
+    this.layoutForm = null;
+    this.layoutSurface?.removeAttribute("data-cfpt-surface");
+    this.layoutSurface = null;
+    this.layoutStyle.remove();
+  }
 
   surface(): HTMLElement | null {
-    const surface = query("composerSurface");
-    return surface instanceof HTMLElement ? surface : null;
+    const body = query("composerSurface");
+    if (!(body instanceof HTMLElement)) return null;
+    return body.closest<HTMLElement>("[data-composer-radius-variant]") ?? body;
   }
 
   form(): HTMLFormElement | null {
@@ -45,12 +62,26 @@ export class NativeComposerHost {
   }
 
   mountOverlay(): void {
-    const surface = this.surface() ?? this.form();
-    if (!surface) {
+    const form = this.form();
+    const surface = this.surface();
+    if (surface !== this.layoutSurface) {
+      this.layoutSurface?.removeAttribute("data-cfpt-surface");
+      this.layoutSurface = surface;
+      surface?.setAttribute("data-cfpt-surface", "");
+    }
+    if (form !== this.layoutForm) {
+      this.layoutForm?.removeAttribute("data-cfpt-wide");
+      this.layoutForm = form;
+    }
+    if (!form?.parentElement) {
       this.overlayHost.remove();
       return;
     }
-    if (this.overlayHost.parentElement !== surface) surface.appendChild(this.overlayHost);
+    if (!form.hasAttribute("data-cfpt-wide")) form.setAttribute("data-cfpt-wide", "");
+    // A sibling shares the composer layout without inheriting native form capture handlers.
+    if (form.nextElementSibling !== this.overlayHost) {
+      form.insertAdjacentElement("afterend", this.overlayHost);
+    }
   }
 
   syncTheme(): void {
@@ -81,7 +112,8 @@ export class NativeComposerHost {
       "--cfpt-native-text",
       read("--text-primary", "--color-text-primary", "--color-text") || surfaceStyle.color,
     );
-    this.setThemeVar("--cfpt-native-radius", surfaceStyle.borderRadius);
+    const radius = surfaceStyle.borderStartStartRadius || surfaceStyle.borderRadius;
+    this.setThemeVar("--cfpt-native-radius", radius === "0px" ? "" : radius);
     this.setThemeVar("--cfpt-accent", accent);
     this.setThemeVar(
       "--cfpt-focus",

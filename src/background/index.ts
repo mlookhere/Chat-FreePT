@@ -1,4 +1,4 @@
-import { handleStorageRequest } from "./storage-broker";
+import { handleStorageRequest, handleTabLockRequest } from "./storage-broker";
 import type { BgRequest, ContentRequest } from "../common/types";
 
 /**
@@ -44,13 +44,16 @@ chrome.action.onClicked.addListener((tab) => {
 
 /** Keep the response channel open while the privileged worker completes the request. */
 chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
-  if (
-    !message ||
-    typeof message !== "object" ||
-    (message as { type?: string }).type !== "cfpt-storage"
-  )
-    return false;
-  void handleStorageRequest(message, sender.tab?.url ?? "").then(respond, () =>
+  if (!message || typeof message !== "object") return false;
+  const type = (message as { type?: string }).type;
+  const handler =
+    type === "cfpt-storage"
+      ? handleStorageRequest
+      : type === "cfpt-tab-lock"
+        ? handleTabLockRequest
+        : null;
+  if (!handler) return false;
+  void handler(message, sender.tab?.url ?? "").then(respond, () =>
     respond({ ok: false, error: "storage service failed" }),
   );
   return true;

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clickSend, composerMatchesPrompt, insertPrompt } from "../src/content/composer";
+import {
+  clickSend,
+  composerIsEmpty,
+  composerMatchesPrompt,
+  insertPrompt,
+} from "../src/content/composer";
 
 function mountComposer(content: string): HTMLElement {
   document.body.innerHTML = '<main><div id="prompt-textarea" contenteditable="true"></div></main>';
@@ -25,6 +30,22 @@ describe("staged composer recovery", () => {
     });
     expect(input).not.toHaveBeenCalled();
     expect(el.textContent).toBe("Continue the current task.");
+  });
+
+  it("does not steal focus from an editable FreePT field", async () => {
+    const editor = mountComposer("");
+    const controls = document.createElement("div");
+    controls.id = "cfpt-overlay-root";
+    const input = document.createElement("input");
+    controls.append(input);
+    document.body.append(controls);
+    input.focus();
+    expect(await insertPrompt("continue")).toEqual({
+      ok: false,
+      error: "finish editing the FreePT field",
+    });
+    expect(document.activeElement).toBe(input);
+    expect(editor.textContent).toBe("");
   });
 
   it("preserves an unrelated draft of equal length", async () => {
@@ -105,6 +126,43 @@ describe("send safety", () => {
     };
   }
 
+  it("does not insert or send when a native attachment is present", async () => {
+    const { editor, button } = mountSend();
+    const attachments = document.createElement("div");
+    attachments.setAttribute("data-composer-attachments", "");
+    attachments.append(document.createElement("span"));
+    editor.closest("form")!.append(attachments);
+    const click = vi.fn();
+    button.addEventListener("click", click);
+    editor.textContent = "";
+    expect(composerIsEmpty()).toBe(false);
+    expect(await insertPrompt("continue")).toEqual({
+      ok: false,
+      error: "chat contains attachments or rich content; draft preserved",
+    });
+    expect(editor.textContent).toBe("");
+    editor.textContent = "continue";
+    expect(await clickSend("continue", () => false)).toEqual({
+      ok: false,
+      error: "chat contains attachments or rich content; draft preserved",
+    });
+    expect(click).not.toHaveBeenCalled();
+    expect(attachments.childElementCount).toBe(1);
+  });
+
+  it("does not send an inline rich node even when the visible text matches", async () => {
+    const { editor, button } = mountSend();
+    editor.innerHTML = "<p>continue<img alt='attachment'></p>";
+    const click = vi.fn();
+    button.addEventListener("click", click);
+    expect(await clickSend("continue", () => false)).toEqual({
+      ok: false,
+      error: "chat contains attachments or rich content; draft preserved",
+    });
+    expect(click).not.toHaveBeenCalled();
+    expect(editor.querySelector("img")).not.toBeNull();
+  });
+
   it("does not submit an unrelated draft", async () => {
     const { editor, button } = mountSend();
     editor.textContent = "my draft";
@@ -117,6 +175,18 @@ describe("send safety", () => {
     });
     expect(click).not.toHaveBeenCalled();
     expect(editor.textContent).toBe("my draft");
+  });
+
+  it("does not submit when ownership is denied at the native send boundary", async () => {
+    const { editor, button } = mountSend();
+    const click = vi.fn();
+    button.addEventListener("click", click);
+    const deny = async (): Promise<boolean> => false;
+    const idle = (): boolean => false;
+    const result = await clickSend("continue", idle, idle, deny);
+    expect(result.ok).toBe(false);
+    expect(click).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe("continue");
   });
 
   it("uses a native non-submit Send button when present", async () => {

@@ -2,7 +2,8 @@ import type { Marker, MarkerStatus } from "./types";
 
 const STATUS_LINE =
   /CHATFREEPT_STATUS\s*:\s*(CONTINUE|NEEDS(?:[_ -]+)INPUT|PLAN(?:[_ -]+)READY|TESTING|COMPLETE|ERROR)\b/gi;
-const FIELD_LINE = /^\s*(V|PHASE|REPO|ITEM|NOTE|URL)\s*:\s*(.+?)\s*$/i;
+const FIELD_LINE =
+  /^\s*(V|PHASE|REPO|ITEM|NOTE|URL|BRANCH|ISSUE|PR|CI|CHECKS|ACTIONS)\s*:\s*(.+?)\s*$/i;
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 
 const STATUS_LABEL: Record<MarkerStatus, string> = {
@@ -48,6 +49,28 @@ export function parseMarker(text: string): Marker | null {
   return marker;
 }
 
+/** Serialize only protocol fields, never the surrounding assistant response. */
+export function formatMarker(marker: Marker): string {
+  const fields = [
+    ["V", marker.version],
+    ["PHASE", marker.phase],
+    ["REPO", marker.repo],
+    ["ITEM", marker.item],
+    ["NOTE", marker.note],
+    ["URL", marker.url],
+    ["BRANCH", marker.branch],
+    ["ISSUE", marker.issue],
+    ["PR", marker.pr],
+    ["CI", marker.ci],
+    ["CHECKS", marker.checks],
+    ["ACTIONS", marker.actions],
+  ] as const;
+  return [
+    `CHATFREEPT_STATUS: ${STATUS_LABEL[marker.status]}`,
+    ...fields.flatMap(([key, value]) => (value === undefined ? [] : [`${key}: ${value}`])),
+  ].join("\n");
+}
+
 function applyField(marker: Marker, key: string, value: string): void {
   switch (key.toUpperCase()) {
     case "V": {
@@ -69,6 +92,24 @@ function applyField(marker: Marker, key: string, value: string): void {
       return;
     case "URL":
       marker.url = value;
+      return;
+    case "BRANCH":
+      marker.branch = value;
+      return;
+    case "ISSUE":
+      marker.issue = value;
+      return;
+    case "PR":
+      marker.pr = value;
+      return;
+    case "CI":
+      marker.ci = value;
+      return;
+    case "CHECKS":
+      marker.checks = value;
+      return;
+    case "ACTIONS":
+      marker.actions = value;
   }
 }
 

@@ -92,6 +92,25 @@ describe("diagnostics sanitization", () => {
     expect(serialized).not.toContain("SECRET ASSISTANT CONTENT");
   });
 
+  it("records restored checkpoints without requiring reply text", () => {
+    const state = stateWithSecrets();
+    const recorder = makeRecorder(state);
+    recorder.start();
+    recorder.recordControllerEvent({
+      kind: "machine-event",
+      event: {
+        type: "RESTORE_CHECKPOINT",
+        marker: state.lastMarker!,
+        assistantKey: "restored-turn",
+      },
+    });
+
+    const serialized = JSON.stringify(recorder.buildExport());
+    expect(serialized).toContain('"type":"RESTORE_CHECKPOINT"');
+    expect(serialized).toContain(JSON.stringify(summarizeString("restored-turn")));
+    expect(serialized).not.toContain("SECRET MARKER NOTE");
+  });
+
   it("exports run and reducer evidence without raw free-form text", () => {
     const state = stateWithSecrets();
     const recorder = makeRecorder(state);

@@ -6,10 +6,13 @@ export interface ChatStateEvent {
   event:
     | "generation-start"
     | "generation-complete"
+    | "generation-unconfirmed"
     | "generation-interrupted"
     | "generation-aborted"
     | "stream-status";
   requestId?: string;
+  conversationId?: string;
+  generationRequestId?: string | null;
   marker?: {
     status: string;
     version: number;

@@ -37,11 +37,13 @@ const REGISTRY: Record<TargetId, Target> = {
   composer: {
     required: true,
     candidates: [
+      {
+        css: '[data-chatgpt-composer] [data-composer-input] [contenteditable]:not(:has([contenteditable="true"]))',
+      },
+      { css: 'form[data-chatgpt-composer] [contenteditable="true"]' },
+      { css: "#prompt-textarea" },
       { css: '[data-chatgpt-composer] [data-composer-input] [role="textbox"]' },
       { css: 'form[data-chatgpt-composer] [role="textbox"]' },
-      { css: "#prompt-textarea" },
-      { css: '[data-chatgpt-composer] [data-composer-input] [contenteditable="true"]' },
-      { css: 'form[data-chatgpt-composer] [contenteditable="true"]' },
       { css: 'div.ProseMirror[contenteditable="true"]' },
       { css: 'form[data-type="unified-composer"] [contenteditable="true"]' },
       { css: 'main [contenteditable="true"]' },
@@ -109,6 +111,8 @@ const REGISTRY: Record<TargetId, Target> = {
       { css: '[data-message-author-role="assistant"]' },
       { css: '[data-testid^="conversation-turn"][data-turn="assistant"] .agent-turn' },
       { css: '[data-testid^="conversation-turn"][data-turn="assistant"]' },
+      { css: "[data-chatgpt-assistant-response]" },
+      { css: '[data-turn-key]:has([data-conversation-role="assistant"])' },
     ],
   },
   userMessage: {
@@ -118,11 +122,19 @@ const REGISTRY: Record<TargetId, Target> = {
       { css: '[data-message-author-role="user"]' },
       { css: '[data-testid^="conversation-turn"][data-turn="user"] .user-turn' },
       { css: '[data-testid^="conversation-turn"][data-turn="user"]' },
+      { css: "[data-user-message-bubble]" },
+      { css: '[data-turn-key]:has([data-conversation-role="user"])' },
     ],
   },
   conversationRoot: {
     required: true,
-    candidates: [{ css: "#thread" }, { css: "main#main" }, { css: "main" }, { css: "body" }],
+    candidates: [
+      { css: "#thread" },
+      { css: "[data-rail-chat-transcript]" },
+      { css: "main#main" },
+      { css: "main" },
+      { css: "body" },
+    ],
   },
   regenerateButton: {
     required: false,
@@ -181,7 +193,8 @@ export function activeConversationRoot(): ParentNode | null {
     const page = active.length === 1 ? active[0] : undefined;
     return page && paneVisible(page) ? page : null;
   }
-  const paneSelector = "form[data-chatgpt-composer], #prompt-textarea, [data-message-author-role]";
+  const paneSelector =
+    "form[data-chatgpt-composer], #prompt-textarea, [data-message-author-role], [data-rail-chat-transcript]";
   const panes = Array.from(document.querySelectorAll("main")).filter((pane) =>
     pane.querySelector(paneSelector),
   );
@@ -212,6 +225,18 @@ export function resolve(id: TargetId, root: ParentNode = document): Resolution |
     if (element) return { element, candidateIndex: i };
   }
   return null;
+}
+
+/** Protect user-owned attachments and non-plain editor nodes, including hidden uploads. */
+export function composerHasProtectedContent(editor: Element): boolean {
+  if (editor.querySelector(':not(p, div, br), [contenteditable="false"]')) return true;
+  const form = editor.closest("form");
+  if (!form) return false;
+  for (const container of form.querySelectorAll("[data-composer-attachments]")) {
+    if (container.childElementCount || container.textContent?.trim()) return true;
+  }
+  const files = form.querySelectorAll<HTMLInputElement>('input[type="file"]');
+  return Array.from(files).some((input) => Boolean(input.files?.length));
 }
 
 export function query(id: TargetId, root: ParentNode = document): Element | null {
