@@ -88,33 +88,61 @@ def check_event(evidence: dict[str, Any], project: dict[str, Any]) -> list[str]:
     return []
 
 
-def check_runs(evidence: dict[str, Any], head: str) -> tuple[list[str], dict[int, dict[str, Any]]]:
-    failures: list[str] = []
-    runs = collection(evidence.get("workflow_runs"), "workflow_runs")
-    seen: dict[int, dict[str, Any]] = {}
-    matching = 0
-    for run in runs:
+def positive_int(value: Any) -> bool:
+    return type(value) is int and value > 0
+
+
+def current_runs(
+    evidence: dict[str, Any], head: str
+) -> tuple[dict[int, dict[str, Any]], set[int]]:
+    """Select the latest run number per workflow, never the latest successful run."""
+    latest: dict[int, dict[str, Any]] = {}
+    seen: set[int] = set()
+    revisions: set[tuple[int, int]] = set()
+    for run in collection(evidence.get("workflow_runs"), "workflow_runs"):
         if run.get("head_sha") != head:
             continue
-        matching += 1
         identifier = run.get("id")
-        if type(identifier) is not int or identifier < 1 or identifier in seen:
-            failures.append("missing or duplicate workflow run ID")
-            continue
-        seen[identifier] = run
+        workflow = run.get("workflow_id")
+        number = run.get("run_number")
+        attempt = run.get("run_attempt")
+        if not all(positive_int(value) for value in (identifier, workflow, number, attempt)):
+            raise ValueError("workflow run identity, number or attempt is missing")
+        if identifier in seen or (workflow, number) in revisions:
+            raise ValueError("ambiguous duplicate workflow run")
         if run.get("event") != evidence["event"]:
-            failures.append(f"run {identifier} is not for the selected event")
+            raise ValueError(f"run {identifier} is not for the selected event")
+        seen.add(identifier)
+        revisions.add((workflow, number))
+        previous = latest.get(workflow)
+        if previous is None or number > previous["run_number"]:
+            latest[workflow] = run
+    selected = {run["id"]: run for run in latest.values()}
+    return selected, seen - selected.keys()
+
+
+def check_runs(
+    evidence: dict[str, Any], head: str
+) -> tuple[list[str], dict[int, dict[str, Any]], set[int]]:
+    failures: list[str] = []
+    runs, superseded = current_runs(evidence, head)
+    for identifier, run in runs.items():
         if run.get("status") != "completed":
             failures.append(f"run {identifier} is pending")
         if run.get("conclusion") != "success":
             if not (run.get("conclusion") == "skipped" and run.get("name") in OPTIONAL_SKIPPED):
                 failures.append(f"run {identifier} is not successful")
-    if matching == 0:
+    if not runs:
         failures.append("no workflow runs for exact head SHA")
-    return failures, seen
+    return failures, runs, superseded
 
 
-def check_jobs(evidence: dict[str, Any], runs: dict[int, dict[str, Any]], names: list[str]) -> list[str]:
+def check_jobs(
+    evidence: dict[str, Any],
+    runs: dict[int, dict[str, Any]],
+    names: list[str],
+    superseded: set[int],
+) -> list[str]:
     failures: list[str] = []
     jobs = collection(evidence.get("jobs"), "jobs")
     required: dict[str, int] = {}
@@ -127,9 +155,14 @@ def check_jobs(evidence: dict[str, Any], runs: dict[int, dict[str, Any]], names:
         if type(run_id) is not int:
             failures.append(f"job {name!r} has no valid workflow run ID")
             continue
-        run = runs.get(run_id)
-        if run is None or job.get("head_sha") != evidence["head_sha"]:
+        if job.get("head_sha") != evidence["head_sha"]:
             failures.append(f"job {name!r} lacks a matching exact-head workflow run")
+            continue
+        if run_id in superseded:
+            continue
+        run = runs.get(run_id)
+        if run is None or job.get("run_attempt") != run["run_attempt"]:
+            failures.append(f"job {name!r} lacks a matching current workflow attempt")
             continue
         if name in names:
             required[name] = required.get(name, 0) + 1
@@ -152,9 +185,9 @@ def reconcile(evidence: Any, project: Any) -> dict[str, Any]:
             return {"mergeable": False, "failures": failures, "head_sha": observed.get("head_sha")}
         failures.extend(check_protection(observed, expected))
         names = protected_names(record(observed.get("protection"), "live protection"))
-        run_failures, runs = check_runs(observed, observed["head_sha"])
+        run_failures, runs, superseded = check_runs(observed, observed["head_sha"])
         failures.extend(run_failures)
-        failures.extend(check_jobs(observed, runs, names))
+        failures.extend(check_jobs(observed, runs, names, superseded))
     except (ValueError, TypeError) as exc:
         failures = [str(exc)]
     return {
