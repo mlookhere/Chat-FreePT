@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from bash_tools import bash_command
+from chatfreept_contract import validate_repository
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_HOOK_EVENTS = {
@@ -677,6 +678,7 @@ def main() -> int:
     check_python(failures)
 
     failures += check_workflow_policy()
+    failures += validate_repository()
 
     if args.ci and not command_exists("git"):
         failures.append("git is required in CI")

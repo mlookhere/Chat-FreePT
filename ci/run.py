@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG_PATH = ROOT / ".claude-workflow.json"
+CONFIG_PATH = ROOT / ".chatfreept" / "ci.json"
 ARTIFACT_DIR = ROOT / "artifacts" / "ci"
 
 # workflow/ is not an importable package, so the path is extended rather than the resolver
@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "workflow"))
 # E402 is suppressed for that reason alone -- the import cannot resolve until sys.path is
 # extended above. Same pattern as tests/test_workflow_policy.py.
 from bash_tools import bash_command  # noqa: E402
+from chatfreept_contract import check_stage_entries  # noqa: E402
 
 
 def ci_home() -> Path:
@@ -124,6 +125,9 @@ def stage_commands(stage: str, config: dict[str, Any]) -> list[tuple[str, str]]:
         raise SystemExit(f"unknown stage {stage!r}; choose one of: {', '.join(available)}")
     result: list[tuple[str, str]] = []
     command_groups = config.get("commands", {})
+    failures = check_stage_entries(stage, stage_map[stage], command_groups)
+    if failures:
+        raise SystemExit("\n".join(failures))
     for group in stage_map[stage]:
         if group == "quality":
             result.append((group, "__QUALITY__"))
@@ -157,7 +161,7 @@ def main() -> int:
     else:
         commands = stage_commands(args.stage, config)
         if not commands:
-            print(f"SKIP: no commands configured for stage {args.stage!r}")
+            raise SystemExit(f"no commands configured for stage {args.stage!r}")
         for group, command in commands:
             # Resolved per command rather than once per stage. bootstrap_ci
             # creates .venv in its first command, so PROJECT_PYTHON is unknown
@@ -176,7 +180,7 @@ def main() -> int:
                 break
 
     stage_ended = dt.datetime.now(dt.timezone.utc)
-    success = all(record["exit_code"] == 0 for record in records)
+    success = bool(records) and all(record["exit_code"] == 0 for record in records)
     report = {
         "stage": args.stage,
         "success": success,

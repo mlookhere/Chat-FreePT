@@ -137,6 +137,9 @@ def check_stage_entries(stage: str, selected: Any, commands: dict[str, Any]) -> 
         return [f"project.json: {stage} stage has no configured command groups"]
     failures: list[str] = []
     for group in selected:
+        if not nonempty(group):
+            failures.append(f"project.json: {stage} references an invalid command group")
+            continue
         entries = commands.get(group)
         if group != "quality" and (
             not isinstance(entries, list) or not entries or any(not nonempty(cmd) for cmd in entries)
@@ -155,6 +158,7 @@ def check_commands(project: dict[str, Any], legacy: dict[str, Any]) -> list[str]
     for stage in STAGES:
         if declared.get(stage) != f"./ci/run {stage}":
             failures.append(f"project.json: {stage} must invoke ./ci/run {stage}")
+    for stage in (*STAGES, "bootstrap-local", "bootstrap-ci"):
         failures.extend(check_stage_entries(stage, stages.get(stage), groups))
     return failures
 

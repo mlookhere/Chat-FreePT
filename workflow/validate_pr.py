@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = json.loads((ROOT / ".claude-workflow.json").read_text(encoding="utf-8"))
+CONFIG = json.loads((ROOT / ".chatfreept" / "github.json").read_text(encoding="utf-8"))
+CI_CONFIG = json.loads((ROOT / ".chatfreept" / "ci.json").read_text(encoding="utf-8"))
 LINK_RE = re.compile(r"\b(?:Refs|Fixes|Closes)\s+#(\d+)\b", re.IGNORECASE)
 STANDARD_SECTIONS = ("Result", "Implementation", "Verification", "Risk", "Remaining work")
 PLACEHOLDER_PATTERNS = (
@@ -147,7 +148,7 @@ def check_size(
     issue_labels: set[str],
     issue_number: int | None,
 ) -> list[str]:
-    quality = CONFIG.get("quality", {})
+    quality = CI_CONFIG["quality"]
     too_large = changed_files > int(quality.get("max_pr_files", 80)) or changed_lines > int(
         quality.get("max_pr_changed_lines", 4000)
     )
