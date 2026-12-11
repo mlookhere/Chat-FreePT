@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import validate_pr
+from chatfreept_checks import reconcile
 from chatfreept_contract import check_stage_entries
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
@@ -81,6 +82,101 @@ class MetadataTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 validate_pr.read_current_pr(self.event)
             query.assert_not_called()
+
+
+class CheckEvidenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.head = "a" * 40
+        self.names = ["PR metadata", "Fast deterministic gates"]
+        self.project = {
+            "repository": validate_pr.REPOSITORY,
+            "branches": {"integration": "dev", "production": "main"},
+            "required_checks": {"integration": self.names},
+        }
+        self.evidence = {
+            "repository": validate_pr.REPOSITORY,
+            "base_branch": "dev",
+            "head_sha": self.head,
+            "observed_head_sha": self.head,
+            "event_head_sha": self.head,
+            "event": "pull_request",
+            "protection": {
+                "branch": "dev",
+                "protected": True,
+                "required_status_checks": {"contexts": self.names, "checks": []},
+            },
+            "workflow_runs": {
+                "total_count": 1,
+                "workflow_runs": [
+                    {
+                        "id": 1,
+                        "head_sha": self.head,
+                        "event": "pull_request",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                ],
+            },
+            "jobs": {
+                "total_count": len(self.names),
+                "jobs": [
+                    {
+                        "name": name,
+                        "run_id": 1,
+                        "head_sha": self.head,
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                    for name in self.names
+                ],
+            },
+        }
+
+    def test_verified_required_checks_pass(self) -> None:
+        self.assertTrue(reconcile(self.evidence, self.project)["mergeable"])
+
+    def test_stale_or_foreign_evidence_fails(self) -> None:
+        for key, value in (
+            ("repository", "other/repository"),
+            ("observed_head_sha", "b" * 40),
+            ("event_head_sha", "b" * 40),
+        ):
+            with self.subTest(key=key):
+                facts = {**self.evidence, key: value}
+                self.assertFalse(reconcile(facts, self.project)["mergeable"])
+
+    def test_missing_or_unprotected_evidence_fails(self) -> None:
+        for key, value in (
+            ("jobs", {"total_count": 0, "jobs": []}),
+            ("workflow_runs", {"total_count": 0, "workflow_runs": []}),
+            ("protection", {}),
+        ):
+            with self.subTest(key=key):
+                facts = {**self.evidence, key: value}
+                self.assertFalse(reconcile(facts, self.project)["mergeable"])
+
+    def test_required_job_must_complete_successfully(self) -> None:
+        job = self.evidence["jobs"]["jobs"][0]
+        for status, conclusion in (
+            ("queued", None),
+            ("in_progress", None),
+            ("completed", "failure"),
+            ("completed", "skipped"),
+            ("completed", "cancelled"),
+        ):
+            with self.subTest(status=status, conclusion=conclusion):
+                job.update(status=status, conclusion=conclusion)
+                self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+
+    def test_duplicate_required_jobs_fail(self) -> None:
+        jobs = self.evidence["jobs"]
+        jobs["jobs"].append(dict(jobs["jobs"][0]))
+        jobs["total_count"] += 1
+        self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+
+    def test_incomplete_pagination_fails(self) -> None:
+        self.evidence["jobs"]["total_count"] += 1
+        self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
 
 
 if __name__ == "__main__":
