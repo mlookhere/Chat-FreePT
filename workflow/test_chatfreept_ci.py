@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import chatfreept_control as control
 import validate_pr
 from chatfreept_checks import reconcile
 from chatfreept_contract import check_stage_entries
@@ -227,6 +228,102 @@ class CheckEvidenceTests(unittest.TestCase):
         self.add_new_run("completed", "success")
         self.evidence["workflow_runs"]["workflow_runs"][0]["run_number"] = 1
         self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+
+
+class ControlSyncTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = {
+            "control_number": 11,
+            "github": {
+                "expected_owner": "owner",
+                "expected_repository": "project",
+                "control_issue_title": "Control",
+            },
+            "branches": {"integration": "dev", "production": "main"},
+            "worktrees": {"branch_prefix": "work"},
+        }
+        self.replacement = f"{control.CONTROL_START}\nnew state\n{control.CONTROL_END}"
+        self.original = {
+            "number": 11,
+            "title": "Control",
+            "state": "OPEN",
+            "updatedAt": "original",
+            "body": "Manual notes — preserve exactly.",
+        }
+
+    def test_legacy_marker_migrates_without_losing_notes(self) -> None:
+        old = f"{control.LEGACY_START}\nold state\n{control.LEGACY_END}"
+        body = f"Prefix\n{old}\nManual notes — unchanged.\n"
+        expected = f"Prefix\n{self.replacement}\nManual notes — unchanged.\n"
+        self.assertEqual(control.replace_control_block(body, self.replacement), expected)
+        self.assertEqual(control.replace_control_block(expected, self.replacement), expected)
+
+    def test_ambiguous_or_incomplete_markers_are_rejected(self) -> None:
+        for body in (
+            control.CONTROL_START,
+            control.CONTROL_END + control.CONTROL_START,
+            self.replacement + self.replacement,
+            self.replacement + control.LEGACY_START + control.LEGACY_END,
+        ):
+            with self.subTest(body=body):
+                with self.assertRaises(SystemExit):
+                    control.replace_control_block(body, self.replacement)
+
+    def test_missing_checks_are_not_green(self) -> None:
+        self.assertEqual(control.check_summary([]), "not run")
+        self.assertEqual(control.check_summary([{"status": "IN_PROGRESS"}]), "pending")
+        self.assertEqual(
+            control.check_summary([{"conclusion": "SUCCESS"}]),
+            "observed success (not gate-verified)",
+        )
+
+    def test_work_pr_index_rejects_duplicates_and_foreign_repos(self) -> None:
+        pr = {
+            "headRefName": "work/185-migrate",
+            "baseRefName": "dev",
+            "isCrossRepository": False,
+        }
+        self.assertEqual(control.index_work_prs(self.config, [pr]), {185: pr})
+        for prs in ([pr, pr], [{**pr, "isCrossRepository": True}]):
+            with self.subTest(prs=prs):
+                with self.assertRaises(SystemExit):
+                    control.index_work_prs(self.config, prs)
+
+    def test_failed_read_is_not_an_empty_inventory(self) -> None:
+        with patch.object(control, "shell") as shell:
+            shell.return_value.returncode = 1
+            shell.return_value.stderr = "read denied"
+            with self.assertRaises(SystemExit):
+                control.output(["gh", "issue", "list"])
+
+    def test_changed_issue_prevents_overwrite(self) -> None:
+        changed = {**self.original, "body": "New manual notes"}
+        with (
+            patch.object(control, "open_issues_and_prs", return_value=([], {})),
+            patch.object(control, "render_control_block", return_value=self.replacement),
+            patch.object(control, "read_control_issue", side_effect=[self.original, changed]),
+            patch.object(control, "write_with_body_file") as write,
+        ):
+            with self.assertRaises(SystemExit):
+                control.sync_control(self.config)
+            write.assert_not_called()
+
+    def test_verified_write_preserves_body_and_is_idempotent(self) -> None:
+        body = control.replace_control_block(self.original["body"], self.replacement)
+        updated = {**self.original, "body": body, "updatedAt": "updated"}
+        with (
+            patch.object(control, "open_issues_and_prs", return_value=([], {})),
+            patch.object(control, "render_control_block", return_value=self.replacement),
+            patch.object(
+                control, "read_control_issue",
+                side_effect=[self.original, self.original, updated, updated],
+            ),
+            patch.object(control, "write_with_body_file") as write,
+        ):
+            control.sync_control(self.config)
+            control.sync_control(self.config)
+            write.assert_called_once()
+            self.assertEqual(write.call_args.args[1], body)
 
 
 if __name__ == "__main__":
