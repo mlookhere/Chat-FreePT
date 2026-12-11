@@ -10,6 +10,40 @@ export function freshConversationUrl(href: string): string {
   return `${url.origin}/g/${scope}${suffix}`;
 }
 
+export interface RolloverBinding {
+  pendingId: string;
+  sourceId: string;
+  scope: string;
+  repo: string;
+}
+
+/** Unscoped legacy pointers are retained in storage but cannot authorize a handoff. */
+export function parseRolloverBinding(raw: string | null): RolloverBinding | null {
+  if (!raw) return null;
+  try {
+    const binding = JSON.parse(raw) as Partial<RolloverBinding> | null;
+    if (!binding || typeof binding !== "object") return null;
+    if (typeof binding.pendingId !== "string" || !binding.pendingId.startsWith("pending:")) {
+      return null;
+    }
+    if (typeof binding.sourceId !== "string" || !binding.sourceId) return null;
+    if (typeof binding.scope !== "string" || typeof binding.repo !== "string" || !binding.repo) {
+      return null;
+    }
+    return binding as RolloverBinding;
+  } catch {
+    return null;
+  }
+}
+
+/** A source revisit or foreign Project must never consume the pending checkpoint. */
+export function matchesRolloverScope(binding: RolloverBinding, href: string): boolean {
+  return (
+    freshConversationUrl(href) === binding.scope &&
+    conversationIdFromUrl(href) !== binding.sourceId
+  );
+}
+
 export function conversationIdFromUrl(href: string): string | null {
   return CONV_RE.exec(href)?.[1] ?? null;
 }

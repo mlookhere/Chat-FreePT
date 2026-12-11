@@ -16,7 +16,14 @@ import type { ContentRequest } from "../common/types";
 import { ensureChatStateBridge } from "./chat-state";
 import { DiagnosticsRecorder } from "./diagnostics";
 import { createExtensionContextGuard } from "./extension-context";
-import { conversationIdFromUrl, freshConversationUrl, watchNavigation } from "./navigation";
+import {
+  conversationIdFromUrl,
+  freshConversationUrl,
+  matchesRolloverScope,
+  parseRolloverBinding,
+  watchNavigation,
+  type RolloverBinding,
+} from "./navigation";
 import { chatGptPageMode, type ChatGptPageMode } from "./page-mode";
 import { RunController } from "./run-controller";
 import { require_ } from "./selectors";
@@ -41,26 +48,32 @@ const diagnostics = new DiagnosticsRecorder({
 
 const contextGuard = createExtensionContextGuard(() => shutdownInvalidatedContext());
 
-function pendingRolloverId(): string | null {
+function readRollover(): RolloverBinding | null {
   try {
-    const value = sessionStorage.getItem(ROLLOVER_SESSION_KEY);
-    return value?.startsWith("pending:") ? value : null;
+    return parseRolloverBinding(sessionStorage.getItem(ROLLOVER_SESSION_KEY));
   } catch {
     return null;
   }
 }
 
-function rememberRollover(conversationId: string): void {
+function pendingRolloverId(): string | null {
+  const binding = readRollover();
+  return binding && matchesRolloverScope(binding, location.href) ? binding.pendingId : null;
+}
+
+function rememberRollover(binding: RolloverBinding): boolean {
   try {
-    sessionStorage.setItem(ROLLOVER_SESSION_KEY, conversationId);
+    sessionStorage.setItem(ROLLOVER_SESSION_KEY, JSON.stringify(binding));
+    return true;
   } catch {
-    // Chrome storage still holds the handoff state; session storage only binds it to this tab.
+    log.warn("Cannot bind pending handoff to this tab; retaining source checkpoint.");
+    return false;
   }
 }
 
 function clearRollover(conversationId: string): void {
   try {
-    if (sessionStorage.getItem(ROLLOVER_SESSION_KEY) === conversationId) {
+    if (readRollover()?.pendingId === conversationId) {
       sessionStorage.removeItem(ROLLOVER_SESSION_KEY);
     }
   } catch {
@@ -149,7 +162,13 @@ async function rolloverConversation(state: RunState): Promise<void> {
     const nextState = prepareConversationHandoff(ctl.state, nextConversationId, Date.now());
     if (!(await saveOwnedHandoff(sourceConversationId, nextState, tabNonce))) return;
     if (controller !== ctl || location.href !== sourceUrl) return;
-    rememberRollover(nextConversationId);
+    const binding: RolloverBinding = {
+      pendingId: nextConversationId,
+      sourceId: sourceConversationId,
+      scope: freshConversationUrl(sourceUrl),
+      repo: state.repo,
+    };
+    if (!rememberRollover(binding)) return;
     ctl.dispose();
     controller = null;
     stopHeartbeat();
@@ -278,6 +297,10 @@ async function tryTakeover(conversationId: string): Promise<void> {
     }
 
     const state = stored ?? newRunState(conversationId, Date.now());
+    if (!validPendingHandoff(state)) {
+      await releaseOwnedLock(conversationId);
+      return;
+    }
     startController(state, settings);
     log.info("took over conversation after previous tab became inactive");
   } catch (error) {
@@ -296,6 +319,18 @@ function loseOwnership(conversationId: string): void {
   enterPassive(state);
 }
 
+function validPendingHandoff(state: RunState): boolean {
+  if (!state.conversationId.startsWith("pending:")) return true;
+  const binding = readRollover();
+  if (!state.handoffPending && binding?.pendingId !== state.conversationId) return true;
+  return Boolean(
+    binding &&
+      binding.pendingId === state.conversationId &&
+      binding.repo === state.repo &&
+      matchesRolloverScope(binding, location.href),
+  );
+}
+
 async function initConversation(convId: string): Promise<void> {
   if (contextGuard.invalidated) return;
   await disposeControllerPersisted();
@@ -305,8 +340,15 @@ async function initConversation(convId: string): Promise<void> {
 
   const settings = await loadSettings();
   const locked = await acquireTabLock(convId, tabNonce);
-  const state = (await loadRun(convId)) ?? newRunState(convId, Date.now());
+  const stored = await loadRun(convId);
+  const state = stored ?? newRunState(convId, Date.now());
   if (contextGuard.invalidated) return;
+  if (!validPendingHandoff(state)) {
+    if (locked) await releaseOwnedLock(convId);
+    log.warn("Pending handoff binding does not match the saved project; automation not started.");
+    panel?.render(state, true);
+    return;
+  }
   if (!locked) {
     log.info("another tab is driving this conversation; staying passive");
     enterPassive(state);
