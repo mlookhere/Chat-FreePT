@@ -351,6 +351,33 @@ describe("RunController pre-submit persistence", () => {
   });
 });
 
+describe("RunController atomic submission checkpoint", () => {
+  it("stores the assistant baseline with the first sending snapshot", async () => {
+    vi.useFakeTimers();
+    const old = { key: "message:old", text: "CHATFREEPT_STATUS: Continue" };
+    mocks.lastAssistantMessage.mockReturnValue(old);
+    const controller = makeController(streamingState());
+    watcher().callbacks.onComplete(old.text);
+    await vi.advanceTimersByTimeAsync(100);
+    await flushAsync();
+
+    const snapshots = mocks.saveRun.mock.calls.map(([state]) => state);
+    const sending = snapshots.filter((state) => state.status === "sending");
+    expect(sending).toHaveLength(1);
+    expect(sending[0]?.replyBaselineAssistantKey).toBe(old.key);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    const snapshot = sending[0];
+    controller.dispose();
+
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    const restored = makeController(snapshot);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(restored.state.status).toBe("sending");
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    restored.dispose();
+  });
+});
+
 describe("RunController queue reload recovery", () => {
   it("recovers a reserved message interrupted before submission without losing its order", async () => {
     vi.useFakeTimers();

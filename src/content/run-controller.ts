@@ -875,7 +875,6 @@ export class RunController {
       return;
     }
 
-    this.dispatch({ type: "INSERT_OK" });
     this.armExpectedReply(kind);
     await this.sendInsertedPrompt(prompt, kind, epoch);
   }
@@ -943,7 +942,7 @@ export class RunController {
       baselineUserKey = lastBoundUserMessage(this.state.conversationId)?.key;
     }
     this.dispatch({
-      type: "REPLY_EXPECTED",
+      type: "INSERT_OK",
       ...(baselineAssistantKey ? { baselineAssistantKey } : {}),
       ...(baselineUserKey ? { baselineUserKey } : {}),
     });

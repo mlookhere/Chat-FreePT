@@ -25,7 +25,7 @@ export type MachineEvent =
   | { type: "USER_MOVE_QUEUE"; index: number; direction: -1 | 1 }
   | { type: "USER_CLEAR_QUEUE" }
   | { type: "USER_RESOLVE_QUEUE"; delivered: boolean }
-  | { type: "INSERT_OK" }
+  | { type: "INSERT_OK"; baselineAssistantKey?: string; baselineUserKey?: string }
   | { type: "INSERT_FAIL"; detail: string; retryInitialPlan?: boolean }
   | { type: "SEND_OK" }
   | { type: "SEND_FAIL"; detail: string }
@@ -729,6 +729,7 @@ function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
       if (ctx.state.status !== "inserting") return false;
       ctx.state.status = "sending";
       delete ctx.state.initialPlanPending;
+      recordReplyBaseline(ctx.state, event);
       return true;
     case "INSERT_FAIL":
       if (event.retryInitialPlan) ctx.state.initialPlanPending = true;
@@ -744,15 +745,22 @@ function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
       return true;
     case "REPLY_EXPECTED":
       if (ctx.state.status !== "sending") return false;
-      if (ctx.state.pendingQueuedUserText && event.baselineUserKey) {
-        ctx.state.pendingQueueBaselineUserKey = event.baselineUserKey;
-      }
-      if (event.baselineAssistantKey) {
-        ctx.state.replyBaselineAssistantKey = event.baselineAssistantKey;
-      } else {
-        delete ctx.state.replyBaselineAssistantKey;
-      }
+      recordReplyBaseline(ctx.state, event);
       return true;
+  }
+}
+
+function recordReplyBaseline(
+  state: RunState,
+  event: { baselineAssistantKey?: string; baselineUserKey?: string },
+): void {
+  if (state.pendingQueuedUserText && event.baselineUserKey) {
+    state.pendingQueueBaselineUserKey = event.baselineUserKey;
+  }
+  if (event.baselineAssistantKey) {
+    state.replyBaselineAssistantKey = event.baselineAssistantKey;
+  } else {
+    delete state.replyBaselineAssistantKey;
   }
 }
 
