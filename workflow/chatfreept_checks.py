@@ -137,6 +137,28 @@ def check_runs(
     return failures, runs, superseded
 
 
+def current_jobs(
+    evidence: dict[str, Any], runs: dict[int, dict[str, Any]], superseded: set[int]
+) -> list[dict[str, Any]]:
+    selected = []
+    for job in collection(evidence.get("jobs"), "jobs"):
+        name = job.get("name")
+        run_id = job.get("run_id")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("job name is missing")
+        if not positive_int(run_id):
+            raise ValueError(f"job {name!r} has no valid workflow run ID")
+        if job.get("head_sha") != evidence["head_sha"]:
+            raise ValueError(f"job {name!r} lacks a matching exact-head workflow run")
+        if run_id in superseded:
+            continue
+        run = runs.get(run_id)
+        if run is None or job.get("run_attempt") != run["run_attempt"]:
+            raise ValueError(f"job {name!r} lacks a matching current workflow attempt")
+        selected.append(job)
+    return selected
+
+
 def check_jobs(
     evidence: dict[str, Any],
     runs: dict[int, dict[str, Any]],
@@ -144,26 +166,9 @@ def check_jobs(
     superseded: set[int],
 ) -> list[str]:
     failures: list[str] = []
-    jobs = collection(evidence.get("jobs"), "jobs")
     required: dict[str, int] = {}
-    for job in jobs:
-        name = job.get("name")
-        if not isinstance(name, str):
-            failures.append("job name is missing")
-            continue
-        run_id = job.get("run_id")
-        if type(run_id) is not int:
-            failures.append(f"job {name!r} has no valid workflow run ID")
-            continue
-        if job.get("head_sha") != evidence["head_sha"]:
-            failures.append(f"job {name!r} lacks a matching exact-head workflow run")
-            continue
-        if run_id in superseded:
-            continue
-        run = runs.get(run_id)
-        if run is None or job.get("run_attempt") != run["run_attempt"]:
-            failures.append(f"job {name!r} lacks a matching current workflow attempt")
-            continue
+    for job in current_jobs(evidence, runs, superseded):
+        name = job["name"]
         if name in names:
             required[name] = required.get(name, 0) + 1
         elif job.get("status") == "completed" and job.get("conclusion") == "skipped" and name in OPTIONAL_SKIPPED:
