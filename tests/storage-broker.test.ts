@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { installChromeMock } from "./chrome-mock";
-import { handleStorageRequest, validStorageRequest } from "../src/background/storage-broker";
+import {
+  handleStorageRequest,
+  handleTabLockRequest,
+  validStorageRequest,
+} from "../src/background/storage-broker";
 
 const sender = "https://chatgpt.com/c/123";
 beforeEach(() => {
@@ -69,5 +73,19 @@ describe("privileged FreePT storage broker", () => {
       sender,
     );
     expect(get).toEqual({ ok: true, value: { "cfpt:run:test": { v: 1, repo: "owner/repo" } } });
+  });
+});
+
+describe("tab lock broker", () => {
+  it("rejects unauthorized senders and malformed ownership requests", async () => {
+    const request = {
+      type: "cfpt-tab-lock",
+      operation: "acquire",
+      conversationId: "c1",
+      nonce: "tab-a",
+    };
+    expect((await handleTabLockRequest(request, "https://example.com")).ok).toBe(false);
+    expect((await handleTabLockRequest({ ...request, nonce: "" }, sender)).ok).toBe(false);
+    expect(await handleTabLockRequest(request, sender)).toEqual({ ok: true, owned: true });
   });
 });

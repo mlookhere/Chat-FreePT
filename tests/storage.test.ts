@@ -224,6 +224,29 @@ describe("run state", () => {
 });
 
 describe("tab lock", () => {
+  it("grants exactly one of two simultaneous acquisitions", async () => {
+    const results = await Promise.all([
+      storage.acquireTabLock("c1", "tab-a"),
+      storage.acquireTabLock("c1", "tab-b"),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const winner = results[0] ? "tab-a" : "tab-b";
+    expect(await storage.heartbeatTabLock("c1", winner)).toBe(true);
+  });
+
+  it("rejects an old heartbeat and release racing with stale lock takeover", async () => {
+    await storage.acquireTabLock("c1", "tab-a");
+    stores.local["cfpt:lock:c1"] = { nonce: "tab-a", at: Date.now() - 60_000 };
+    const [acquired, heartbeat] = await Promise.all([
+      storage.acquireTabLock("c1", "tab-b"),
+      storage.heartbeatTabLock("c1", "tab-a"),
+      storage.releaseTabLock("c1", "tab-a"),
+    ]);
+    expect(acquired).toBe(true);
+    expect(heartbeat).toBe(false);
+    expect(await storage.heartbeatTabLock("c1", "tab-b")).toBe(true);
+  });
+
   it("grants the lock to the first tab and refuses a live second tab", async () => {
     expect(await storage.acquireTabLock("c1", "tab-a")).toBe(true);
     expect(await storage.acquireTabLock("c1", "tab-b")).toBe(false);

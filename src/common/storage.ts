@@ -84,43 +84,33 @@ export async function deleteRun(conversationId: string): Promise<void> {
   await extensionStorage("local", "remove", runKey(conversationId));
 }
 
-const LOCK_PREFIX = "cfpt:lock:";
-const LOCK_STALE_MS = 15000;
-
-interface TabLock {
-  nonce: string;
-  at: number;
+async function requestTabLock(
+  operation: "acquire" | "heartbeat" | "release",
+  conversationId: string,
+  nonce: string,
+): Promise<boolean> {
+  const response = (await chrome.runtime.sendMessage({
+    type: "cfpt-tab-lock",
+    operation,
+    conversationId,
+    nonce,
+  })) as { ok?: boolean; owned?: boolean; error?: string } | undefined;
+  if (!response?.ok || typeof response.owned !== "boolean") {
+    throw new Error(`FreePT tab lock service unavailable (${response?.error ?? "no response"})`);
+  }
+  return response.owned;
 }
 
-function lockKey(conversationId: string): string {
-  return `${LOCK_PREFIX}${conversationId}`;
+export function acquireTabLock(conversationId: string, nonce: string): Promise<boolean> {
+  return requestTabLock("acquire", conversationId, nonce);
 }
 
-/** One tab drives a conversation at a time; a lock is stale after 15s without heartbeat. */
-export async function acquireTabLock(conversationId: string, nonce: string): Promise<boolean> {
-  const key = lockKey(conversationId);
-  const found = await extensionStorage("local", "get", key);
-  const lock = found[key] as TabLock | undefined;
-  if (lock && lock.nonce !== nonce && Date.now() - lock.at < LOCK_STALE_MS) return false;
-  await extensionStorage("local", "set", { [key]: { nonce, at: Date.now() } satisfies TabLock });
-  return true;
-}
-
-/** Refresh only a lock this tab still owns; never overwrite a newer owner after suspension. */
-export async function heartbeatTabLock(conversationId: string, nonce: string): Promise<boolean> {
-  const key = lockKey(conversationId);
-  const found = await extensionStorage("local", "get", key);
-  const lock = found[key] as TabLock | undefined;
-  if (!lock || lock.nonce !== nonce) return false;
-  await extensionStorage("local", "set", { [key]: { nonce, at: Date.now() } satisfies TabLock });
-  return true;
+export function heartbeatTabLock(conversationId: string, nonce: string): Promise<boolean> {
+  return requestTabLock("heartbeat", conversationId, nonce);
 }
 
 export async function releaseTabLock(conversationId: string, nonce: string): Promise<void> {
-  const key = lockKey(conversationId);
-  const found = await extensionStorage("local", "get", key);
-  const lock = found[key] as TabLock | undefined;
-  if (lock && lock.nonce === nonce) await extensionStorage("local", "remove", key);
+  await requestTabLock("release", conversationId, nonce);
 }
 
 /**

@@ -80,3 +80,77 @@ export async function handleStorageRequest(
     return { ok: false, error: "storage operation failed" };
   }
 }
+
+interface TabLockRequest {
+  type: "cfpt-tab-lock";
+  operation: "acquire" | "heartbeat" | "release";
+  conversationId: string;
+  nonce: string;
+}
+
+interface TabLockResponse {
+  ok: boolean;
+  owned?: boolean;
+  error?: string;
+}
+
+interface TabLock {
+  nonce: string;
+  at: number;
+}
+
+const LOCK_STALE_MS = 15000;
+let lockQueue = Promise.resolve();
+
+function validTabLockRequest(value: unknown, senderUrl: string): value is TabLockRequest {
+  if (!allowedSender(senderUrl) || !value || typeof value !== "object") return false;
+  const request = value as Partial<TabLockRequest>;
+  return (
+    request.type === "cfpt-tab-lock" &&
+    (request.operation === "acquire" ||
+      request.operation === "heartbeat" ||
+      request.operation === "release") &&
+    typeof request.conversationId === "string" &&
+    request.conversationId.length > 0 &&
+    request.conversationId.length <= 200 &&
+    typeof request.nonce === "string" &&
+    request.nonce.length > 0 &&
+    request.nonce.length <= 100
+  );
+}
+
+/** Serialize read/modify/write in the single extension worker; ownership stays durable. */
+export async function handleTabLockRequest(
+  message: unknown,
+  senderUrl: string,
+): Promise<TabLockResponse> {
+  if (!validTabLockRequest(message, senderUrl)) {
+    return { ok: false, error: "invalid tab lock request" };
+  }
+  const result = lockQueue.then(() => applyTabLock(message));
+  lockQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  try {
+    return { ok: true, owned: await result };
+  } catch {
+    return { ok: false, error: "tab lock operation failed" };
+  }
+}
+
+async function applyTabLock(request: TabLockRequest): Promise<boolean> {
+  const key = `cfpt:lock:${request.conversationId}`;
+  const store = chrome.storage.local;
+  const found = await store.get(key);
+  const lock = found[key] as TabLock | undefined;
+  const owned = lock?.nonce === request.nonce;
+  if (request.operation === "release") {
+    if (owned) await store.remove(key);
+    return false;
+  }
+  if (request.operation === "heartbeat" && !owned) return false;
+  if (lock && !owned && Date.now() - lock.at < LOCK_STALE_MS) return false;
+  await store.set({ [key]: { nonce: request.nonce, at: Date.now() } satisfies TabLock });
+  return true;
+}
