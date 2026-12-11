@@ -368,7 +368,7 @@ export async function clickSend(
       return { ok: false, error: "send not confirmed; composer changed" };
     }
     log.warn("send click did not take; escaping popovers and retrying once");
-    const retryBlocked = sendBlockReason(editor, isStreaming);
+    const retryBlocked = stagedSendBlockReason(btn, editor, prompt, isStreaming);
     if (retryBlocked) return { ok: false, error: retryBlocked };
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     (query("composer") as HTMLElement | null)?.focus();

@@ -423,8 +423,10 @@ function installLifecycleListeners(): void {
     stopHeartbeat();
     stopNavigation?.();
     stopNavigation = undefined;
-    void controller?.flushState();
-    void releaseOwnedLock(currentConvId);
+    const conversationId = currentConvId;
+    void disposeControllerPersisted()
+      .then(() => releaseOwnedLock(conversationId))
+      .catch((error) => reportAsyncFailure("pagehide checkpoint failed", error));
   });
 
   stopNavigation = watchNavigation((href) => {

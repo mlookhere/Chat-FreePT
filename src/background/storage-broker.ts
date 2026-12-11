@@ -168,7 +168,9 @@ async function applyTabLock(request: TabLockRequest): Promise<boolean> {
   const updates: Record<string, unknown> = {
     [key]: { nonce: request.nonce, at: Date.now() } satisfies TabLock,
   };
-  if (request.operation === "save") updates[`cfpt:run:${request.conversationId}`] = request.snapshot;
+  if (request.operation === "save") {
+    updates[`cfpt:run:${request.conversationId}`] = request.snapshot;
+  }
   await store.set(updates);
   return true;
 }

@@ -181,7 +181,9 @@ describe("send safety", () => {
     const { editor, button } = mountSend();
     const click = vi.fn();
     button.addEventListener("click", click);
-    const result = await clickSend("continue", () => false, () => false, async () => false);
+    const deny = async (): Promise<boolean> => false;
+    const idle = (): boolean => false;
+    const result = await clickSend("continue", idle, idle, deny);
     expect(result.ok).toBe(false);
     expect(click).not.toHaveBeenCalled();
     expect(editor.textContent).toBe("continue");

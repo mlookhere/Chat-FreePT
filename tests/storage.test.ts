@@ -328,6 +328,17 @@ describe("conversation ownership", () => {
     expect(await storage.acquireTabLock("real-id", "tab-b")).toBe(false);
   });
 
+  it("rejects late source writes after adoption without recreating the pending run", async () => {
+    const state = newRunState("pending:abc", 1);
+    await storage.acquireTabLock("pending:abc", "tab-a");
+    await storage.saveOwnedRun(state, "tab-a");
+    const migrated = await storage.adoptConversationOwnership(state, "real-id", "tab-a");
+    expect(migrated).not.toBeNull();
+    expect(await storage.saveOwnedRun(state, "tab-a")).toBe(false);
+    expect(await storage.loadRun("pending:abc")).toBeNull();
+    expect(await storage.loadRun("real-id")).toEqual(migrated);
+  });
+
   it("rejects adoption by a former source owner", async () => {
     const state = newRunState("pending:abc", 1);
     await storage.acquireTabLock("pending:abc", "tab-a");
