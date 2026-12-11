@@ -110,6 +110,9 @@ class CheckEvidenceTests(unittest.TestCase):
                 "workflow_runs": [
                     {
                         "id": 1,
+                        "workflow_id": 100,
+                        "run_number": 1,
+                        "run_attempt": 1,
                         "head_sha": self.head,
                         "event": "pull_request",
                         "status": "completed",
@@ -123,6 +126,7 @@ class CheckEvidenceTests(unittest.TestCase):
                     {
                         "name": name,
                         "run_id": 1,
+                        "run_attempt": 1,
                         "head_sha": self.head,
                         "status": "completed",
                         "conclusion": "success",
@@ -176,6 +180,52 @@ class CheckEvidenceTests(unittest.TestCase):
 
     def test_incomplete_pagination_fails(self) -> None:
         self.evidence["jobs"]["total_count"] += 1
+        self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+
+    def add_new_run(self, status: str, conclusion: str | None) -> None:
+        runs = self.evidence["workflow_runs"]
+        runs["workflow_runs"].insert(
+            0, dict(runs["workflow_runs"][0], id=2, run_number=2, status=status, conclusion=conclusion)
+        )
+        runs["total_count"] += 1
+        jobs = self.evidence["jobs"]
+        jobs["jobs"].extend(
+            [dict(job, run_id=2, status=status, conclusion=conclusion) for job in jobs["jobs"]]
+        )
+        jobs["total_count"] = len(jobs["jobs"])
+
+    def test_newer_success_replaces_superseded_failure(self) -> None:
+        self.add_new_run("completed", "success")
+        self.evidence["workflow_runs"]["workflow_runs"][1]["conclusion"] = "cancelled"
+        self.evidence["jobs"]["jobs"][0]["conclusion"] = "cancelled"
+        self.assertTrue(reconcile(self.evidence, self.project)["mergeable"])
+
+    def test_newer_pending_or_failed_run_blocks_old_success(self) -> None:
+        self.add_new_run("in_progress", None)
+        self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+        self.evidence["workflow_runs"]["workflow_runs"][0].update(
+            status="completed", conclusion="failure"
+        )
+        self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+
+    def test_new_run_cannot_borrow_old_jobs(self) -> None:
+        self.add_new_run("completed", "success")
+        jobs = self.evidence["jobs"]
+        jobs["jobs"] = [job for job in jobs["jobs"] if job["run_id"] == 1]
+        jobs["total_count"] = len(jobs["jobs"])
+        self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+
+    def test_current_attempt_cannot_borrow_prior_attempt(self) -> None:
+        self.evidence["workflow_runs"]["workflow_runs"][0]["run_attempt"] = 2
+        self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+
+    def test_missing_run_identity_fails_closed(self) -> None:
+        del self.evidence["workflow_runs"]["workflow_runs"][0]["workflow_id"]
+        self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
+
+    def test_duplicate_run_number_is_ambiguous(self) -> None:
+        self.add_new_run("completed", "success")
+        self.evidence["workflow_runs"]["workflow_runs"][0]["run_number"] = 1
         self.assertFalse(reconcile(self.evidence, self.project)["mergeable"])
 
 
