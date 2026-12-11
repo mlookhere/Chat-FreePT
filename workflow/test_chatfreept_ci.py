@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import chatfreept_control as control
+import chatfreept_setup as setup
 import handle_pr_state as closure
 import validate_pr
 from chatfreept_checks import reconcile
@@ -377,6 +378,71 @@ class ClosureTests(unittest.TestCase):
         self.event["pull_request"]["head"]["repo"]["full_name"] = "other/project"
         with patch.object(closure, "gh") as query:
             self.assertIsNone(closure.current_closed_pr(self.event, self.config))
+            query.assert_not_called()
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.policy = {"required_checks": ["PR metadata"], "required_approving_reviews": 1}
+        self.rule = {
+            "required_status_checks": {"strict": True, "contexts": ["PR metadata"], "checks": []},
+            "required_pull_request_reviews": {"required_approving_review_count": 2},
+            "enforce_admins": {"enabled": True},
+            "allow_force_pushes": {"enabled": False},
+            "allow_deletions": {"enabled": False},
+            "required_conversation_resolution": {"enabled": True},
+        }
+
+    def test_existing_stronger_review_requirement_is_accepted(self) -> None:
+        self.assertEqual(setup.protection_failures(self.rule, self.policy), [])
+
+    def test_missing_or_weaker_protection_is_rejected(self) -> None:
+        for key, value in (
+            ("required_status_checks", {"strict": True, "contexts": []}),
+            ("required_status_checks", {"strict": False, "contexts": ["PR metadata"]}),
+            ("required_pull_request_reviews", {"required_approving_review_count": 0}),
+            ("enforce_admins", {"enabled": False}),
+            ("allow_force_pushes", {"enabled": True}),
+            ("allow_deletions", {"enabled": True}),
+            ("required_conversation_resolution", {"enabled": False}),
+        ):
+            with self.subTest(key=key, value=value):
+                self.assertTrue(setup.protection_failures({**self.rule, key: value}, self.policy))
+
+    def test_setup_only_reads_repository_bound_protection(self) -> None:
+        config = {
+            "github": {
+                "expected_owner": "owner",
+                "expected_repository": "project",
+                "branch_protection": {"integration": self.policy, "production": self.policy},
+            },
+            "branches": {"integration": "dev", "production": "main"},
+        }
+        with (
+            patch.object(setup, "read_control_issue") as issue,
+            patch.object(setup, "output", return_value=json.dumps(self.rule)) as query,
+        ):
+            self.assertEqual(setup.verify(config), "owner/project")
+            issue.assert_called_once_with(config)
+            self.assertEqual(
+                [call.args[0] for call in query.call_args_list],
+                [
+                    ["gh", "api", "repos/owner/project/branches/dev/protection"],
+                    ["gh", "api", "repos/owner/project/branches/main/protection"],
+                ],
+            )
+
+    def test_setup_stops_when_protection_cannot_be_verified(self) -> None:
+        config = {
+            "github": {"expected_owner": "owner", "expected_repository": "project"},
+            "branches": {"integration": "dev", "production": "main"},
+        }
+        with (
+            patch.object(setup, "read_control_issue", side_effect=SystemExit(2)),
+            patch.object(setup, "output") as query,
+        ):
+            with self.assertRaises(SystemExit):
+                setup.verify(config)
             query.assert_not_called()
 
 
