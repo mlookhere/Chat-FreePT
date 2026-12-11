@@ -27,7 +27,9 @@ describe("preallocated handoff evidence", () => {
     expect(requiresHandoffEvidence(newRunState("pending:ordinary", 1))).toBe(false);
     expect(requiresHandoffEvidence(pending)).toBe(true);
     expect(requiresHandoffEvidence({ ...pending, handoffPending: false })).toBe(true);
-    expect(requiresHandoffEvidence({ ...pending, handoffReceipt: undefined })).toBe(true);
+    const legacyPending = { ...pending };
+    delete legacyPending.handoffReceipt;
+    expect(requiresHandoffEvidence(legacyPending)).toBe(true);
     const legacy = { ...newRunState("pending:legacy", 1), handoffStarted: true };
     expect(requiresHandoffEvidence(legacy)).toBe(true);
   });
@@ -107,6 +109,18 @@ describe("preallocated handoff storage and transcript integration", () => {
   it("never adopts an unrelated user turn in the same scope", async () => {
     mountUser(destination, "unrelated conversation");
     expect(await recoverPreallocatedHandoff(scoped, location.href, "tab-a")).toBe(false);
+    expect(await loadRun(binding.pendingId)).not.toBeNull();
+    expect(await loadRun(destination)).toBeNull();
+  });
+
+  it("cancels hydration on page suspension even when the URL does not change", async () => {
+    let active = true;
+    const recovery = recoverPreallocatedHandoff(scoped, location.href, "tab-a", () => active);
+    await vi.advanceTimersByTimeAsync(500);
+    active = false;
+    mountUser(destination, buildHandoffPrompt(pending).trim());
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await recovery).toBe(false);
     expect(await loadRun(binding.pendingId)).not.toBeNull();
     expect(await loadRun(destination)).toBeNull();
   });

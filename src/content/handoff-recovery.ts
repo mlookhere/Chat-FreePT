@@ -38,9 +38,12 @@ const HYDRATION_ATTEMPTS = 20;
 const HYDRATION_INTERVAL_MS = 500;
 
 /** Wait for a native bound turn, never infer identity from an empty composer. */
-async function waitForBoundUser(href: string, destination: string): Promise<string | undefined> {
+async function waitForBoundUser(
+  destination: string,
+  isCurrent: () => boolean,
+): Promise<string | undefined> {
   for (let attempt = 0; attempt < HYDRATION_ATTEMPTS; attempt += 1) {
-    if (location.href !== href) return undefined;
+    if (!isCurrent()) return undefined;
     const user = lastBoundUserMessage(destination);
     if (user) return user.text;
     await new Promise<void>((resolve) => setTimeout(resolve, HYDRATION_INTERVAL_MS));
@@ -53,24 +56,25 @@ export async function recoverPreallocatedHandoff(
   binding: RolloverBinding,
   href: string,
   nonce: string,
+  isCurrent: () => boolean = () => location.href === href,
 ): Promise<boolean> {
   const destination = conversationIdFromUrl(href);
   if (!destination || !matchesRolloverScope(binding, href)) return false;
   const pending = await loadRun(binding.pendingId);
   if (!pending || (await loadRun(destination))) return false;
   if (pending.handoffReceipt !== binding.pendingId || pending.repo !== binding.repo) return false;
-  const userText = await waitForBoundUser(href, destination);
-  if (!userText || location.href !== href) return false;
+  const userText = await waitForBoundUser(destination, isCurrent);
+  if (!userText || !isCurrent()) return false;
   if (!(await acquireTabLock(binding.pendingId, nonce))) return false;
   try {
     const state = await loadRun(binding.pendingId);
-    if (!state || location.href !== href) return false;
+    if (!state || !isCurrent()) return false;
     const user = lastBoundUserMessage(destination);
     const recovered = observedHandoff(state, binding, user?.text);
     if (!recovered) return false;
     const adopted = await adoptConversationOwnership(recovered, destination, nonce);
     if (!adopted) return false;
-    if (location.href !== href) await releaseTabLock(destination, nonce);
+    if (!isCurrent()) await releaseTabLock(destination, nonce);
     return true;
   } finally {
     await releaseTabLock(binding.pendingId, nonce);

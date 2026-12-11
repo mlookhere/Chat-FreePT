@@ -78,6 +78,36 @@ describe("serialized navigation", () => {
     expect(visited).toEqual(["first", "third"]);
   });
 
+  it("orders lifecycle cleanup and restoration after in-flight navigation", async () => {
+    const visited: string[] = [];
+    let finish!: () => void;
+    const navigate = serializeNavigation(
+      async () => {
+        visited.push("navigation started");
+        await new Promise<void>((resolve) => (finish = resolve));
+        visited.push("navigation finished");
+      },
+      () => "current",
+    );
+    const active = navigate("current");
+    await Promise.resolve();
+    const cleanup = navigate.enqueue(async () => {
+      visited.push("checkpoint and release");
+    });
+    const restore = navigate.enqueue(async () => {
+      visited.push("restore");
+    });
+    expect(visited).toEqual(["navigation started"]);
+    finish();
+    await Promise.all([active, cleanup, restore]);
+    expect(visited).toEqual([
+      "navigation started",
+      "navigation finished",
+      "checkpoint and release",
+      "restore",
+    ]);
+  });
+
   it("continues processing routes after an earlier transition rejects", async () => {
     let href = "first";
     const navigate = serializeNavigation(

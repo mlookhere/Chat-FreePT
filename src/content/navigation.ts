@@ -69,17 +69,24 @@ export function watchNavigation(onChange: (href: string) => void): () => void {
   };
 }
 
+type NavigationQueue = ((href: string) => Promise<void>) & {
+  enqueue: (task: () => Promise<void>) => Promise<void>;
+};
+
 /** Serialize route changes, skipping queued routes that are no longer displayed. */
 export function serializeNavigation(
   navigate: (href: string) => Promise<void>,
   currentHref: () => string = () => location.href,
-): (href: string) => Promise<void> {
+): NavigationQueue {
   let queue = Promise.resolve();
-  return (href) => {
-    const result = queue.then(async () => {
-      if (href === currentHref()) await navigate(href);
-    });
+  const enqueue = (task: () => Promise<void>): Promise<void> => {
+    const result = queue.then(task);
     queue = result.catch(() => undefined);
     return result;
   };
+  const change = (href: string): Promise<void> =>
+    enqueue(async () => {
+      if (href === currentHref()) await navigate(href);
+    });
+  return Object.assign(change, { enqueue });
 }
