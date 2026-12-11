@@ -83,7 +83,7 @@ export async function handleStorageRequest(
 
 interface TabLockRequest {
   type: "cfpt-tab-lock";
-  operation: "acquire" | "heartbeat" | "release" | "save";
+  operation: "acquire" | "heartbeat" | "release" | "save" | "adopt";
   snapshot?: { v: number; conversationId: string };
   conversationId: string;
   nonce: string;
@@ -108,18 +108,27 @@ function validTabLockRequest(value: unknown, senderUrl: string): value is TabLoc
   const request = value as Partial<TabLockRequest>;
   return (
     request.type === "cfpt-tab-lock" &&
-    (request.operation === "acquire" ||
-      request.operation === "heartbeat" ||
-      request.operation === "release" ||
-      request.operation === "save") &&
+    ["acquire", "heartbeat", "release", "save", "adopt"].includes(request.operation ?? "") &&
     typeof request.conversationId === "string" &&
     request.conversationId.length > 0 &&
     request.conversationId.length <= 200 &&
     typeof request.nonce === "string" &&
     request.nonce.length > 0 &&
     request.nonce.length <= 100 &&
-    (request.operation !== "save" ||
-      (request.snapshot?.v === 1 && request.snapshot.conversationId === request.conversationId))
+    validLockSnapshot(request)
+  );
+}
+
+function validLockSnapshot(request: Partial<TabLockRequest>): boolean {
+  if (request.operation !== "save" && request.operation !== "adopt") return true;
+  const snapshot = request.snapshot;
+  if (snapshot?.v !== 1 || typeof snapshot.conversationId !== "string") return false;
+  if (request.operation === "save") return snapshot.conversationId === request.conversationId;
+  return (
+    Boolean(request.conversationId?.startsWith("pending:")) &&
+    snapshot.conversationId.length > 0 &&
+    snapshot.conversationId.length <= 200 &&
+    !snapshot.conversationId.startsWith("pending:")
   );
 }
 
@@ -154,11 +163,30 @@ async function applyTabLock(request: TabLockRequest): Promise<boolean> {
     return false;
   }
   if (request.operation !== "acquire" && !owned) return false;
+  if (request.operation === "adopt") return adoptOwnedRun(request);
   if (lock && !owned && Date.now() - lock.at < LOCK_STALE_MS) return false;
   const updates: Record<string, unknown> = {
     [key]: { nonce: request.nonce, at: Date.now() } satisfies TabLock,
   };
   if (request.operation === "save") updates[`cfpt:run:${request.conversationId}`] = request.snapshot;
   await store.set(updates);
+  return true;
+}
+
+/** Store the destination before deleting the source, with both locks checked in the queue. */
+async function adoptOwnedRun(request: TabLockRequest): Promise<boolean> {
+  const snapshot = request.snapshot!;
+  const store = chrome.storage.local;
+  const destination = `cfpt:run:${snapshot.conversationId}`;
+  const destinationLock = `cfpt:lock:${snapshot.conversationId}`;
+  const found = await store.get([destination, destinationLock]);
+  const lock = found[destinationLock] as TabLock | undefined;
+  if (found[destination] || (lock && lock.nonce !== request.nonce)) return false;
+
+  await store.set({
+    [destination]: snapshot,
+    [destinationLock]: { nonce: request.nonce, at: Date.now() } satisfies TabLock,
+  });
+  await store.remove([`cfpt:run:${request.conversationId}`, `cfpt:lock:${request.conversationId}`]);
   return true;
 }

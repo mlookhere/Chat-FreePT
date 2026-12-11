@@ -328,6 +328,28 @@ describe("conversation ownership", () => {
     expect(await storage.acquireTabLock("real-id", "tab-b")).toBe(false);
   });
 
+  it("rejects adoption by a former source owner", async () => {
+    const state = newRunState("pending:abc", 1);
+    await storage.acquireTabLock("pending:abc", "tab-a");
+    await storage.saveOwnedRun(state, "tab-a");
+    stores.local["cfpt:lock:pending:abc"] = { nonce: "tab-a", at: Date.now() - 60_000 };
+    await storage.acquireTabLock("pending:abc", "tab-b");
+    expect(await storage.adoptConversationOwnership(state, "real-id", "tab-a")).toBeNull();
+    expect(await storage.loadRun("pending:abc")).toEqual(state);
+    expect(await storage.loadRun("real-id")).toBeNull();
+  });
+
+  it("preserves an existing destination checkpoint even without a live lock", async () => {
+    const state = newRunState("pending:abc", 1);
+    const existing = { ...newRunState("real-id", 2), idea: "existing" };
+    await storage.acquireTabLock("pending:abc", "tab-a");
+    await storage.saveOwnedRun(state, "tab-a");
+    await storage.saveRun(existing);
+    expect(await storage.adoptConversationOwnership(state, "real-id", "tab-a")).toBeNull();
+    expect(await storage.loadRun("real-id")).toEqual(existing);
+    expect(await storage.loadRun("pending:abc")).toEqual(state);
+  });
+
   it("does not migrate when another tab owns the permanent id", async () => {
     const state = newRunState("pending:abc", 1);
     await storage.saveRun(state);

@@ -317,6 +317,17 @@ function sendBlockReason(editor: Element, isStreaming: () => boolean): string | 
   return null;
 }
 
+function stagedSendBlockReason(
+  button: HTMLButtonElement,
+  editor: Element | null,
+  prompt: string,
+  isStreaming: () => boolean,
+): string | null {
+  if (sendButtonReady() !== button) return "send button changed";
+  if (!editor || !composerMatchesPrompt(prompt)) return "staged prompt changed; draft preserved";
+  return sendBlockReason(editor, isStreaming);
+}
+
 export interface SendResult {
   ok: boolean;
   error?: string;
@@ -340,12 +351,8 @@ export async function clickSend(
     if (!(await authorizeSend()) || isCancelled()) {
       return { ok: false, error: "send ownership unavailable" };
     }
-    if (sendButtonReady() !== btn) return { ok: false, error: "send button changed" };
     const editor = query("composer");
-    if (!editor || !composerMatchesPrompt(prompt)) {
-      return { ok: false, error: "staged prompt changed; draft preserved" };
-    }
-    const blocked = sendBlockReason(editor, isStreaming);
+    const blocked = stagedSendBlockReason(btn, editor, prompt, isStreaming);
     if (blocked) return { ok: false, error: blocked };
 
     submitNativeButton(btn);

@@ -4,7 +4,6 @@ import { isActive, newRunState, prepareConversationHandoff } from "../common/sta
 import {
   acquireTabLock,
   adoptConversationOwnership,
-  deleteRun,
   heartbeatTabLock,
   loadRun,
   loadSettings,
@@ -382,7 +381,6 @@ async function onComposerNavigate(href: string): Promise<void> {
     currentConvId = urlConv;
     ctl.state = migrated;
     await ctl.flushState();
-    await deleteRun(pendingId);
     clearRollover(pendingId);
     panel?.render(ctl.state);
     startHeartbeat();

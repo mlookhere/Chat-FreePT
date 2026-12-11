@@ -85,7 +85,7 @@ export async function deleteRun(conversationId: string): Promise<void> {
 }
 
 async function requestTabLock(
-  operation: "acquire" | "heartbeat" | "release" | "save",
+  operation: "acquire" | "heartbeat" | "release" | "save" | "adopt",
   conversationId: string,
   nonce: string,
   snapshot?: RunState,
@@ -145,17 +145,7 @@ export async function adoptConversationOwnership(
   const oldConversationId = state.conversationId;
   if (oldConversationId === newConversationId) return state;
 
-  const acquired = await acquireTabLock(newConversationId, nonce);
-  if (!acquired) return null;
-
-  let migrated: RunState;
-  try {
-    migrated = await migrateRunKey(state, newConversationId);
-  } catch (error) {
-    await releaseTabLock(newConversationId, nonce);
-    throw error;
-  }
-
-  await releaseTabLock(oldConversationId, nonce);
-  return migrated;
+  const migrated = normalizeRunRepositoryState({ ...state, conversationId: newConversationId });
+  const adopted = await requestTabLock("adopt", oldConversationId, nonce, migrated);
+  return adopted ? migrated : null;
 }
