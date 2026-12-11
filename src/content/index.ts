@@ -22,6 +22,7 @@ import {
   freshConversationUrl,
   matchesRolloverScope,
   parseRolloverBinding,
+  serializeNavigation,
   watchNavigation,
   type RolloverBinding,
 } from "./navigation";
@@ -38,6 +39,7 @@ const tabNonce = crypto.randomUUID();
 let panel: Panel | null = null;
 let controller: RunController | null = null;
 let currentConvId = "";
+let currentScope = "";
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let takeoverTimer: ReturnType<typeof setTimeout> | undefined;
 let stopNavigation: (() => void) | undefined;
@@ -182,13 +184,18 @@ async function rolloverConversation(state: RunState): Promise<void> {
   }
 }
 
+function isCurrentConversationRoute(href: string, conversationId: string): boolean {
+  if (freshConversationUrl(href) !== currentScope) return false;
+  const urlConv = conversationIdFromUrl(href);
+  return conversationId.startsWith("pending:") ? urlConv === null : urlConv === conversationId;
+}
+
 async function authorizeCurrentSend(): Promise<boolean> {
   const conversationId = currentConvId;
   const ctl = controller;
   const started = Date.now();
   const href = location.href;
-  const urlConv = conversationIdFromUrl(href);
-  if (urlConv && urlConv !== conversationId) return false;
+  if (!isCurrentConversationRoute(href, conversationId)) return false;
   try {
     if (!(await heartbeatTabLock(conversationId, tabNonce))) {
       loseOwnership(conversationId);
@@ -335,12 +342,17 @@ async function initConversation(convId: string): Promise<void> {
   stopHeartbeat();
   stopTakeoverRetry();
   currentConvId = convId;
+  const href = location.href;
+  currentScope = freshConversationUrl(href);
 
   const settings = await loadSettings();
   const locked = await acquireTabLock(convId, tabNonce);
   const stored = await loadRun(convId);
   const state = stored ?? newRunState(convId, Date.now());
-  if (contextGuard.invalidated) return;
+  if (contextGuard.invalidated || location.href !== href) {
+    if (locked) await releaseOwnedLock(convId);
+    return;
+  }
   if (!validPendingHandoff(state)) {
     if (locked) await releaseOwnedLock(convId);
     log.warn("Pending handoff binding mismatch; automation not started.");
@@ -363,6 +375,7 @@ async function leaveConversationForUtilityPage(mode: ChatGptPageMode): Promise<v
   stopHeartbeat();
   const previous = currentConvId;
   currentConvId = "";
+  currentScope = "";
   await releaseOwnedLock(previous);
   if (!contextGuard.invalidated) {
     log.debug(`Chat FreePT idle on expected non-composer route (${mode})`);
@@ -410,8 +423,10 @@ async function recoverAndInitialize(): Promise<void> {
 
 async function onComposerNavigate(href: string): Promise<void> {
   const urlConv = conversationIdFromUrl(href);
+  const sameScope = freshConversationUrl(href) === currentScope;
+  const pending = currentConvId.startsWith("pending:");
 
-  if (urlConv && currentConvId.startsWith("pending:") && controller) {
+  if (urlConv && pending && sameScope && controller) {
     const pendingId = currentConvId;
     const ctl = controller;
     stopHeartbeat();
@@ -436,8 +451,7 @@ async function onComposerNavigate(href: string): Promise<void> {
       if (contextGuard.invalidated) return;
       currentConvId = urlConv;
       const state = (await loadRun(urlConv)) ?? newRunState(urlConv, Date.now());
-      clearRollover(pendingId);
-      log.info("another tab owns the permanent conversation id; staying passive");
+      log.info("permanent conversation adoption refused; preserving pending checkpoint");
       enterPassive(state);
       return;
     }
@@ -451,15 +465,14 @@ async function onComposerNavigate(href: string): Promise<void> {
     return;
   }
 
-  if (urlConv === currentConvId) return;
-  if (!urlConv && currentConvId.startsWith("pending:")) return;
+  if (sameScope && (urlConv === currentConvId || (!urlConv && pending))) return;
 
   stopTakeoverRetry();
   await disposeControllerPersisted();
   stopHeartbeat();
   await releaseOwnedLock(currentConvId);
   if (contextGuard.invalidated) return;
-  await initConversation(urlConv ?? `pending:${crypto.randomUUID()}`);
+  if (location.href === href) await recoverAndInitialize();
 }
 
 async function onNavigate(href: string): Promise<void> {
@@ -475,6 +488,8 @@ async function onNavigate(href: string): Promise<void> {
   }
   await onComposerNavigate(href);
 }
+
+const navigate = serializeNavigation(onNavigate);
 
 function installLifecycleListeners(): void {
   chrome.runtime.onMessage.addListener((message: ContentRequest) => {
@@ -493,7 +508,7 @@ function installLifecycleListeners(): void {
   });
 
   stopNavigation = watchNavigation((href) => {
-    void onNavigate(href).catch((error) => reportAsyncFailure("navigation handling failed", error));
+    void navigate(href).catch((error) => reportAsyncFailure("navigation handling failed", error));
   });
 }
 
@@ -514,7 +529,7 @@ async function boot(): Promise<void> {
     log.debug(`Chat FreePT idle on expected non-composer route (${mode})`);
     return;
   }
-  await activateComposerPage();
+  await navigate(location.href);
 }
 
 void boot().catch((error) => reportAsyncFailure("Chat FreePT boot failed", error));

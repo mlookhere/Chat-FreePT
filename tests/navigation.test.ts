@@ -3,6 +3,7 @@ import {
   freshConversationUrl,
   matchesRolloverScope,
   parseRolloverBinding,
+  serializeNavigation,
 } from "../src/content/navigation";
 
 describe("fresh conversation navigation", () => {
@@ -49,5 +50,44 @@ describe("pending rollover scope", () => {
     ["https://chat.openai.com/g/g-p-example/project", false],
   ])("checks the destination scope for %s", (href, expected) => {
     expect(matchesRolloverScope(binding, href)).toBe(expected);
+  });
+});
+
+describe("serialized navigation", () => {
+  it("never overlaps transitions and skips a superseded route", async () => {
+    let href = "first";
+    const visited: string[] = [];
+    let finish!: () => void;
+    const navigate = serializeNavigation(
+      async (route) => {
+        visited.push(route);
+        if (route === "first") await new Promise<void>((resolve) => (finish = resolve));
+      },
+      () => href,
+    );
+
+    const first = navigate(href);
+    await Promise.resolve();
+    href = "second";
+    const second = navigate(href);
+    href = "third";
+    const third = navigate(href);
+    expect(visited).toEqual(["first"]);
+    finish();
+    await Promise.all([first, second, third]);
+    expect(visited).toEqual(["first", "third"]);
+  });
+
+  it("continues processing routes after an earlier transition rejects", async () => {
+    let href = "first";
+    const navigate = serializeNavigation(
+      async (route) => {
+        if (route === "first") throw new Error("failed route");
+      },
+      () => href,
+    );
+    await expect(navigate(href)).rejects.toThrow("failed route");
+    href = "second";
+    await expect(navigate(href)).resolves.toBeUndefined();
   });
 });

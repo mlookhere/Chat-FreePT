@@ -68,3 +68,18 @@ export function watchNavigation(onChange: (href: string) => void): () => void {
     window.removeEventListener("hashchange", check);
   };
 }
+
+/** Serialize route changes, skipping queued routes that are no longer displayed. */
+export function serializeNavigation(
+  navigate: (href: string) => Promise<void>,
+  currentHref: () => string = () => location.href,
+): (href: string) => Promise<void> {
+  let queue = Promise.resolve();
+  return (href) => {
+    const result = queue.then(async () => {
+      if (href === currentHref()) await navigate(href);
+    });
+    queue = result.catch(() => undefined);
+    return result;
+  };
+}
