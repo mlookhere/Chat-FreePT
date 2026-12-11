@@ -39,6 +39,10 @@ describe("pending rollover scope", () => {
     expect(parseRolloverBinding("pending:next")).toBeNull();
     expect(parseRolloverBinding("{}")).toBeNull();
     expect(parseRolloverBinding("null")).toBeNull();
+    const preparing = { ...binding, stage: "preparing", sourceUpdatedAt: 1 };
+    expect(parseRolloverBinding(JSON.stringify(preparing))).toEqual(preparing);
+    expect(matchesRolloverScope({ ...binding, stage: "preparing" }, binding.scope)).toBe(false);
+    expect(parseRolloverBinding(JSON.stringify({ ...binding, stage: "preparing" }))).toBeNull();
   });
 
   it.each([

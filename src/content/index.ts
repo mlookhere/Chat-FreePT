@@ -1,6 +1,6 @@
 import { log } from "../common/log";
 import { buildHandoffPrompt } from "../common/prompts";
-import { isActive, newRunState, prepareConversationHandoff } from "../common/state-machine";
+import { isActive, isAutomaticRolloverSource, newRunState } from "../common/state-machine";
 import {
   acquireTabLock,
   adoptConversationOwnership,
@@ -8,7 +8,6 @@ import {
   loadRun,
   loadSettings,
   releaseTabLock,
-  saveOwnedHandoff,
   saveOwnedRun,
 } from "../common/storage";
 import type { RunState, Settings } from "../common/types";
@@ -16,7 +15,12 @@ import type { ContentRequest } from "../common/types";
 import { ensureChatStateBridge } from "./chat-state";
 import { DiagnosticsRecorder } from "./diagnostics";
 import { createExtensionContextGuard } from "./extension-context";
-import { recoverPreallocatedHandoff, requiresHandoffEvidence } from "./handoff-recovery";
+import {
+  canRetryPreparation,
+  ensurePreparedCheckpoint,
+  recoverPreallocatedHandoff,
+  requiresHandoffEvidence,
+} from "./handoff-recovery";
 import {
   conversationIdFromUrl,
   freshConversationUrl,
@@ -161,36 +165,46 @@ function ownsSourceRoute(ctl: RunController, href: string): boolean {
   return !pageInactive() && controller === ctl && location.href === href;
 }
 
+function preparationBinding(state: RunState, href: string): RolloverBinding | null {
+  const previous = readRollover();
+  if (previous?.sourceId === state.conversationId) {
+    return canRetryPreparation(previous, state, href) ? previous : null;
+  }
+  if (!state.repo || !isAutomaticRolloverSource(state)) return null;
+  return {
+    pendingId: `pending:${crypto.randomUUID()}`,
+    sourceId: state.conversationId,
+    scope: freshConversationUrl(href),
+    repo: state.repo,
+    stage: "preparing",
+    sourceUpdatedAt: state.updatedAt,
+  };
+}
+
+async function commitPreparation(ctl: RunController, href: string): Promise<boolean> {
+  const source = ctl.state;
+  const binding = preparationBinding(source, href);
+  if (!binding || !rememberRollover(binding)) return false;
+  if (!(await ensurePreparedCheckpoint(binding, source, tabNonce))) return false;
+  if (!ownsSourceRoute(ctl, href) || ctl.state !== source) return false;
+  return rememberRollover({ ...binding, stage: "ready" });
+}
+
 async function rolloverConversation(state: RunState): Promise<void> {
   const ctl = controller;
   if (pageInactive() || !state.repo || !ctl) return;
-  const sourceConversationId = state.conversationId;
   const sourceUrl = location.href;
-  if (sourceConversationId !== currentConvId) return;
+  if (state.conversationId !== currentConvId) return;
 
   try {
     if (!(await ctl.flushState())) return;
     if (!ownsSourceRoute(ctl, sourceUrl)) return;
-    const nextConversationId = `pending:${crypto.randomUUID()}`;
-    const nextState = prepareConversationHandoff(ctl.state, nextConversationId, Date.now());
-    const binding: RolloverBinding = {
-      pendingId: nextConversationId,
-      sourceId: sourceConversationId,
-      scope: freshConversationUrl(sourceUrl),
-      repo: state.repo,
-    };
-    // Record the destination pointer before the asynchronous checkpoint write.
-    if (!rememberRollover(binding)) return;
-    if (!(await saveOwnedHandoff(sourceConversationId, nextState, tabNonce))) {
-      clearRollover(binding.pendingId);
-      return;
-    }
-    if (!ownsSourceRoute(ctl, sourceUrl)) return;
+    if (!(await commitPreparation(ctl, sourceUrl))) return;
     ctl.dispose();
     controller = null;
     stopHeartbeat();
     stopTakeoverRetry();
-    await releaseOwnedLock(sourceConversationId);
+    await releaseOwnedLock(state.conversationId);
     if (pageInactive() || location.href !== sourceUrl) return;
     window.location.assign(freshConversationUrl(sourceUrl));
   } catch (error) {
@@ -258,6 +272,8 @@ function startController(state: RunState, settings: Settings): void {
   controller = ctl;
   panel?.render(ctl.state);
 
+  if (resumePreparation(ctl)) return;
+
   if (state.handoffPending) {
     log.info("resuming project in a new conversation");
     setTimeout(() => {
@@ -282,6 +298,18 @@ function startController(state: RunState, settings: Settings): void {
       if (controller === ctl && !pageInactive()) ctl.reconcile();
     }, 2000);
   }
+}
+
+function resumePreparation(ctl: RunController): boolean {
+  const binding = readRollover();
+  const href = location.href;
+  if (!binding || !canRetryPreparation(binding, ctl.state, href)) return false;
+  void navigate
+    .enqueue(async () => {
+      if (ownsSourceRoute(ctl, href)) await rolloverConversation(ctl.state);
+    })
+    .catch((error) => reportAsyncFailure("handoff preparation retry failed", error));
+  return true;
 }
 
 function enterPassive(state: RunState): void {

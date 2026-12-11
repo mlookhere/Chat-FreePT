@@ -197,6 +197,16 @@ export function newRunState(conversationId: string, now: number): RunState {
   };
 }
 
+export const ROLLOVER_PAUSE_REASON = "Conversation full — continuing automatically in a new chat.";
+
+export function isAutomaticRolloverSource(state: RunState): boolean {
+  return (
+    state.handoffStarted === true &&
+    state.status === "paused" &&
+    state.pauseReason === ROLLOVER_PAUSE_REASON
+  );
+}
+
 /** Carry durable project context into a new chat only after ChatGPT reports max length. */
 export function prepareConversationHandoff(
   state: RunState,
@@ -442,7 +452,9 @@ function startDevelopment(ctx: ReduceContext): boolean {
 function pauseRun(ctx: ReduceContext): boolean {
   const state = ctx.state;
   const interrupted = state.lastLifecycleSignal === "generation-interrupted";
-  if (state.status === "paused" && !interrupted) return false;
+  if (state.status === "paused" && !interrupted && !isAutomaticRolloverSource(state)) {
+    return false;
+  }
   if (state.status === "inserting") restorePendingQueue(state);
   if (interrupted) delete state.lastLifecycleSignal;
   state.status = "paused";
@@ -1071,7 +1083,7 @@ function handlePageSignal(ctx: ReduceContext, signal: PageSignal): void {
       }
       ctx.state.status = "paused";
       ctx.state.handoffStarted = true;
-      ctx.state.pauseReason = "Conversation full — continuing automatically in a new chat.";
+      ctx.state.pauseReason = ROLLOVER_PAUSE_REASON;
       note(ctx, "info", "Conversation full — starting automatic handoff");
       ctx.effects.push({ do: "handoffConversation" }, { do: "badge", text: "RUN" });
       return;

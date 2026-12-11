@@ -1,12 +1,19 @@
 import { buildHandoffPrompt } from "../common/prompts";
+import { isAutomaticRolloverSource, prepareConversationHandoff } from "../common/state-machine";
 import {
   acquireTabLock,
   adoptConversationOwnership,
   loadRun,
   releaseTabLock,
+  saveOwnedHandoff,
 } from "../common/storage";
 import type { RunState } from "../common/types";
-import { conversationIdFromUrl, matchesRolloverScope, type RolloverBinding } from "./navigation";
+import {
+  conversationIdFromUrl,
+  freshConversationUrl,
+  matchesRolloverScope,
+  type RolloverBinding,
+} from "./navigation";
 import { lastBoundUserMessage } from "./transcript";
 
 /** A rollover must use receipt-based recovery, not ordinary new-chat ID adoption. */
@@ -77,6 +84,38 @@ async function adoptObservedHandoff(
 /** Recognize a completed transfer if the browser exited before clearing its session pointer. */
 function matchesTransferredHandoff(state: RunState, binding: RolloverBinding): boolean {
   return state.repo === binding.repo && state.handoffReceipt === binding.pendingId;
+}
+
+/** Only an uncommitted pointer on its unchanged, automatically paused source can be retried. */
+export function canRetryPreparation(
+  binding: RolloverBinding,
+  source: RunState,
+  href: string,
+): boolean {
+  if (binding.stage !== "preparing" || !isAutomaticRolloverSource(source)) return false;
+  if (source.conversationId !== binding.sourceId || source.repo !== binding.repo) return false;
+  if (source.updatedAt !== binding.sourceUpdatedAt) return false;
+  return (
+    conversationIdFromUrl(href) === binding.sourceId && freshConversationUrl(href) === binding.scope
+  );
+}
+
+/** Reuse the same successor ID if its storage write completed before the browser exited. */
+export async function ensurePreparedCheckpoint(
+  binding: RolloverBinding,
+  source: RunState,
+  nonce: string,
+): Promise<boolean> {
+  const existing = await loadRun(binding.pendingId);
+  if (existing) {
+    return (
+      matchesTransferredHandoff(existing, binding) &&
+      existing.handoffPending === true &&
+      existing.status === "paused"
+    );
+  }
+  const next = prepareConversationHandoff(source, binding.pendingId, Date.now());
+  return saveOwnedHandoff(binding.sourceId, next, nonce);
 }
 
 /** Recover an already-submitted handoff before a fresh controller can seed the chat again. */

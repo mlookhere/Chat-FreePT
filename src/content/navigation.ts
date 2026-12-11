@@ -15,6 +15,13 @@ export interface RolloverBinding {
   sourceId: string;
   scope: string;
   repo: string;
+  stage?: "preparing" | "ready";
+  sourceUpdatedAt?: number;
+}
+
+function validRolloverStage(binding: Partial<RolloverBinding>): boolean {
+  if (binding.stage === undefined || binding.stage === "ready") return true;
+  return binding.stage === "preparing" && Number.isFinite(binding.sourceUpdatedAt);
 }
 
 /** Unscoped legacy pointers are retained in storage but cannot authorize a handoff. */
@@ -30,7 +37,7 @@ export function parseRolloverBinding(raw: string | null): RolloverBinding | null
     if (typeof binding.scope !== "string" || typeof binding.repo !== "string" || !binding.repo) {
       return null;
     }
-    return binding as RolloverBinding;
+    return validRolloverStage(binding) ? (binding as RolloverBinding) : null;
   } catch {
     return null;
   }
@@ -38,6 +45,7 @@ export function parseRolloverBinding(raw: string | null): RolloverBinding | null
 
 /** A source revisit or foreign Project must never consume the pending checkpoint. */
 export function matchesRolloverScope(binding: RolloverBinding, href: string): boolean {
+  if (binding.stage === "preparing") return false;
   const sameScope = freshConversationUrl(href) === binding.scope;
   return sameScope && conversationIdFromUrl(href) !== binding.sourceId;
 }

@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHandoffPrompt } from "../src/common/prompts";
-import { newRunState, prepareConversationHandoff } from "../src/common/state-machine";
-import { loadRun, saveRun } from "../src/common/storage";
 import {
+  newRunState,
+  prepareConversationHandoff,
+  ROLLOVER_PAUSE_REASON,
+} from "../src/common/state-machine";
+import { acquireTabLock, loadRun, saveRun } from "../src/common/storage";
+import {
+  canRetryPreparation,
+  ensurePreparedCheckpoint,
   observedHandoff,
   recoverPreallocatedHandoff,
   requiresHandoffEvidence,
@@ -143,5 +149,54 @@ describe("preallocated handoff storage and transcript integration", () => {
     expect(await recovery).toBe(false);
     expect(await loadRun(binding.pendingId)).not.toBeNull();
     expect(await loadRun(destination)).toBeNull();
+  });
+});
+
+describe("interrupted handoff preparation", () => {
+  const sourceId = "12345678-1234-1234-1234-123456789abc";
+  const href = `https://chatgpt.com/c/${sourceId}`;
+  const preparing = {
+    ...binding,
+    sourceId,
+    scope: "https://chatgpt.com/",
+    stage: "preparing" as const,
+    sourceUpdatedAt: 10,
+  };
+  const paused = {
+    ...source,
+    conversationId: sourceId,
+    status: "paused" as const,
+    handoffStarted: true,
+    pauseReason: ROLLOVER_PAUSE_REASON,
+    updatedAt: 10,
+  };
+
+  beforeEach(() => installChromeMock());
+
+  it("retries only the original unchanged automatically paused source", () => {
+    expect(canRetryPreparation(preparing, paused, href)).toBe(true);
+    expect(canRetryPreparation(preparing, { ...paused, updatedAt: 11 }, href)).toBe(false);
+    expect(canRetryPreparation(preparing, { ...paused, pauseReason: "Paused by you" }, href)).toBe(
+      false,
+    );
+    expect(canRetryPreparation({ ...preparing, stage: "ready" }, paused, href)).toBe(false);
+    expect(canRetryPreparation(preparing, paused, preparing.scope)).toBe(false);
+  });
+
+  it("creates a missing checkpoint once and reuses an already saved successor", async () => {
+    await saveRun(paused);
+    expect(await acquireTabLock(sourceId, "tab-a")).toBe(true);
+    expect(await ensurePreparedCheckpoint(preparing, paused, "tab-a")).toBe(true);
+    const saved = await loadRun(preparing.pendingId);
+    expect(saved?.handoffReceipt).toBe(preparing.pendingId);
+    expect(await ensurePreparedCheckpoint(preparing, paused, "tab-a")).toBe(true);
+    expect(await loadRun(preparing.pendingId)).toEqual(saved);
+  });
+
+  it("does not replace a successor that has already started", async () => {
+    const started = { ...pending, status: "streaming" as const, handoffPending: false };
+    await saveRun(started);
+    expect(await ensurePreparedCheckpoint(preparing, paused, "tab-a")).toBe(false);
+    expect(await loadRun(preparing.pendingId)).toEqual(started);
   });
 });
