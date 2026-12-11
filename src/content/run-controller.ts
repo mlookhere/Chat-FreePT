@@ -314,6 +314,8 @@ export class RunController {
 
   private deferWhileBusy(event: MachineEvent): boolean {
     switch (event.type) {
+      case "USER_RESUME":
+        return Boolean(queryGuideTarget("githubPermissionPrompt"));
       case "USER_RESOLVE_QUEUE":
       case "REPLY_COMPLETE":
       case "COOLDOWN_ELAPSED":
@@ -325,7 +327,12 @@ export class RunController {
   }
 
   private replyBusy(): boolean {
-    return this.networkActive || this.watcher.isStreaming() || toolCallIndicatorVisible();
+    return (
+      this.networkActive ||
+      this.watcher.isStreaming() ||
+      toolCallIndicatorVisible() ||
+      Boolean(queryGuideTarget("githubPermissionPrompt"))
+    );
   }
 
   private isReplyInProgress(): boolean {
@@ -354,15 +361,22 @@ export class RunController {
       this.isReplyInProgress() ||
       status === "cooldown" ||
       status === "awaiting_user" ||
-      (status === "paused" && this.state.lastLifecycleSignal === "generation-interrupted")
+      (status === "paused" && this.canResumeNativeInterruption())
     ) {
       this.dispatch({ type: "STREAM_STARTED" });
     }
   }
 
+  private canResumeNativeInterruption(): boolean {
+    return (
+      this.state.lastLifecycleSignal === "generation-interrupted" ||
+      this.state.lastLifecycleSignal === "permission-required"
+    );
+  }
+
   private onGenerationInterrupted(): void {
     this.clearNetworkSettleTimer();
-    if (this.maybeContinueGitHubPermission()) return;
+    if (this.pauseForGitHubPermission()) return;
     const phase = this.state.phase;
     if (phase === "planning" || phase === "developing" || phase === "plan_ready") {
       this.dispatch({ type: "STREAM_INTERRUPTED", reason: "Generation stopped in ChatGPT" });
@@ -394,7 +408,7 @@ export class RunController {
 
   private onGenerationAborted(event: ChatStateEvent): void {
     this.clearNetworkSettleTimer();
-    if (this.maybeContinueGitHubPermission() || !this.isReplyInProgress()) return;
+    if (this.pauseForGitHubPermission() || !this.isReplyInProgress()) return;
     this.dispatch({
       type: "STREAM_INTERRUPTED",
       reason: event.reason ? `Generation interrupted (${event.reason})` : "Generation interrupted",
@@ -461,6 +475,7 @@ export class RunController {
   }
 
   private recoverInterruptedState(): void {
+    if (this.pauseForGitHubPermission()) return;
     if (
       this.disposed ||
       (this.state.status !== "paused" && this.state.status !== "streaming") ||
@@ -500,7 +515,7 @@ export class RunController {
       this.restoreExistingCheckpoint();
       return;
     }
-    if (this.maybeContinueGitHubPermission()) return;
+    if (this.pauseForGitHubPermission()) return;
     if (this.state.status === "paused") {
       if (
         this.state.lastLifecycleSignal === "generation-interrupted" &&
@@ -529,27 +544,10 @@ export class RunController {
     });
   }
 
-  private maybeContinueGitHubPermission(): boolean {
-    const state = this.state;
-    const recoverablePhase =
-      state.phase === "planning" || state.phase === "developing" || state.phase === "plan_ready";
-    const recoverableStatus =
-      state.status === "sending" ||
-      state.status === "streaming" ||
-      (state.status === "paused" && state.lastLifecycleSignal === "generation-interrupted");
-    if (!recoverablePhase || !recoverableStatus) return false;
-
-    const button = queryGuideTarget("githubPermissionContinueButton");
-    if (!button || button.getAttribute("aria-disabled") === "true") return false;
-    if (button instanceof HTMLButtonElement && button.disabled) return false;
-
+  private pauseForGitHubPermission(): boolean {
+    if (!queryGuideTarget("githubPermissionPrompt")) return false;
     this.clearReloadRecoveryTimer();
-    this.onDiagnosticEvent({
-      kind: "permission-recovery",
-      detail: { event: "continue-clicked" },
-    });
-    button.click();
-    this.dispatch({ type: "PERMISSION_CONTINUED" });
+    this.dispatch({ type: "PERMISSION_REQUIRED" });
     return true;
   }
 

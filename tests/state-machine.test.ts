@@ -140,19 +140,25 @@ describe("state persistence context", () => {
     expect(recovered.effects).toContainEqual({ do: "startCooldown", ms: 1000 });
   });
 
-  it("recovers only an interrupted permission flow", () => {
+  it("requires manual approval and preserves deliberate pauses", () => {
     const interrupted = reduce(
       toStreaming(start()),
       { type: "STREAM_INTERRUPTED", reason: "Generation stopped in ChatGPT" },
       settings,
     ).state;
-    const recovered = reduce(interrupted, { type: "PERMISSION_CONTINUED" }, settings);
-    expect(recovered.state.status).toBe("streaming");
-    expect(recovered.state.lastLifecycleSignal).toBe("permission-continued");
-    expect(recovered.effects).toContainEqual({ do: "reconcile" });
+    const waiting = reduce(interrupted, { type: "PERMISSION_REQUIRED" }, settings);
+    expect(waiting.state.status).toBe("paused");
+    expect(waiting.state.lastLifecycleSignal).toBe("permission-required");
+    expect(waiting.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
+    expect(reduce(waiting.state, { type: "RECOVERY_CONTINUE" }, settings).state).toBe(
+      waiting.state,
+    );
+    expect(reduce(waiting.state, { type: "STREAM_STARTED" }, settings).state.status).toBe(
+      "streaming",
+    );
 
     const manuallyPaused = reduce(toStreaming(start()), { type: "USER_PAUSE" }, settings).state;
-    expect(reduce(manuallyPaused, { type: "PERMISSION_CONTINUED" }, settings).state).toBe(
+    expect(reduce(manuallyPaused, { type: "PERMISSION_REQUIRED" }, settings).state).toBe(
       manuallyPaused,
     );
   });

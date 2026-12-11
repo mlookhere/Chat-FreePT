@@ -40,7 +40,7 @@ export type MachineEvent =
     }
   | { type: "STREAM_STUCK" }
   | { type: "STREAM_INTERRUPTED"; reason?: string }
-  | { type: "PERMISSION_CONTINUED" }
+  | { type: "PERMISSION_REQUIRED" }
   | { type: "COOLDOWN_ELAPSED" }
   | { type: "RECOVERY_CONTINUE" }
   | { type: "RECOVER_UNSUBMITTED_QUEUE" }
@@ -126,7 +126,7 @@ type StreamEvent = Extract<
       | "REPLY_COMPLETE"
       | "STREAM_STUCK"
       | "STREAM_INTERRUPTED"
-      | "PERMISSION_CONTINUED";
+      | "PERMISSION_REQUIRED";
   }
 >;
 type SystemEvent = Extract<
@@ -175,7 +175,7 @@ const STREAM_EVENTS = new Set<MachineEvent["type"]>([
   "REPLY_COMPLETE",
   "STREAM_STUCK",
   "STREAM_INTERRUPTED",
-  "PERMISSION_CONTINUED",
+  "PERMISSION_REQUIRED",
 ]);
 
 export function newRunState(conversationId: string, now: number): RunState {
@@ -480,7 +480,7 @@ function resumeRun(
     return true;
   }
 
-  if (state.lastLifecycleSignal === "generation-interrupted" && isContinuablePhase(state)) {
+  if (isNativeInterruption(state) && isContinuablePhase(state)) {
     state.lastLifecycleSignal = "interruption-resumed";
     note(ctx, "info", "Resumed — continuing after interruption");
     handleContinue(ctx);
@@ -761,8 +761,8 @@ function reduceStreamEvent(ctx: ReduceContext, event: StreamEvent): boolean {
       return completeReply(ctx, event);
     case "STREAM_INTERRUPTED":
       return interruptStream(ctx, event.reason);
-    case "PERMISSION_CONTINUED":
-      return continuePermission(ctx);
+    case "PERMISSION_REQUIRED":
+      return requirePermission(ctx);
     case "STREAM_STUCK":
       ctx.state.lastLifecycleSignal = "stream-stuck";
       fail(
@@ -774,11 +774,16 @@ function reduceStreamEvent(ctx: ReduceContext, event: StreamEvent): boolean {
   }
 }
 
+function isNativeInterruption(state: RunState): boolean {
+  return (
+    state.lastLifecycleSignal === "generation-interrupted" ||
+    state.lastLifecycleSignal === "permission-required"
+  );
+}
+
 function startStream(ctx: ReduceContext): boolean {
   if (ctx.state.status === "idle") return false;
-  if (ctx.state.status === "paused" && ctx.state.lastLifecycleSignal !== "generation-interrupted") {
-    return false;
-  }
+  if (ctx.state.status === "paused" && !isNativeInterruption(ctx.state)) return false;
   if (ctx.state.phase === "testing") ctx.state.phase = "developing";
   ctx.state.status = "streaming";
   ctx.state.lastLifecycleSignal = "generation-start";
@@ -831,24 +836,21 @@ function isDuplicateReply(state: RunState, assistantKey: string | undefined): bo
   );
 }
 
-function continuePermission(ctx: ReduceContext): boolean {
+function requirePermission(ctx: ReduceContext): boolean {
   const state = ctx.state;
-  if (state.phase !== "planning" && state.phase !== "developing" && state.phase !== "plan_ready") {
+  if (!isActive(state) && !(state.status === "paused" && isNativeInterruption(state))) {
     return false;
   }
-  if (
-    state.status !== "sending" &&
-    state.status !== "streaming" &&
-    !(state.status === "paused" && state.lastLifecycleSignal === "generation-interrupted")
-  ) {
-    return false;
-  }
-  state.status = "streaming";
-  state.lastLifecycleSignal = "permission-continued";
-  delete state.pauseReason;
-  delete state.errorCode;
-  note(ctx, "info", "GitHub permission continued automatically");
-  ctx.effects.push({ do: "reconcile" }, { do: "badge", text: "RUN" });
+  if (state.lastLifecycleSignal === "permission-required") return false;
+  if (state.status === "inserting") restorePendingQueue(state);
+  state.status = "paused";
+  state.lastLifecycleSignal = "permission-required";
+  state.pauseReason = "GitHub permission requires your approval in ChatGPT.";
+  note(ctx, "info", state.pauseReason);
+  ctx.effects.push(
+    { do: "badge", text: "?" },
+    { do: "notify", title: "Chat FreePT paused", message: state.pauseReason },
+  );
   return true;
 }
 

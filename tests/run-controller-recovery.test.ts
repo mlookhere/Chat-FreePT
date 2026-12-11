@@ -355,13 +355,13 @@ describe("RunController network completion reconciliation", () => {
 });
 
 describe("RunController permission recovery", () => {
-  it("clicks the GitHub MCP permission Continue control instead of pausing", () => {
+  it("pauses for GitHub permission without clicking the native control", () => {
     const controller = makeController(streamingState());
     const button = document.createElement("button");
     button.textContent = "Continue";
     const click = vi.spyOn(button, "click");
     mocks.queryGuideTarget.mockImplementation((id: string) =>
-      id === "githubPermissionContinueButton" ? button : null,
+      id === "githubPermissionPrompt" ? button : null,
     );
 
     emitChatState({
@@ -371,13 +371,13 @@ describe("RunController permission recovery", () => {
       reason: "stop_conversation",
     });
 
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(controller.state.status).toBe("streaming");
-    expect(controller.state.lastLifecycleSignal).toBe("permission-continued");
+    expect(click).not.toHaveBeenCalled();
+    expect(controller.state.status).toBe("paused");
+    expect(controller.state.lastLifecycleSignal).toBe("permission-required");
     controller.dispose();
   });
 
-  it("recovers a just-paused interruption when the GitHub permission control appears later", async () => {
+  it("pauses durably when a delayed permission prompt appears", async () => {
     vi.useFakeTimers();
     const controller = makeController(streamingState());
 
@@ -393,13 +393,15 @@ describe("RunController permission recovery", () => {
     button.textContent = "Continue";
     const click = vi.spyOn(button, "click");
     mocks.queryGuideTarget.mockImplementation((id: string) =>
-      id === "githubPermissionContinueButton" ? button : null,
+      id === "githubPermissionPrompt" ? button : null,
     );
 
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(controller.state.status).toBe("streaming");
-    expect(controller.state.lastLifecycleSignal).toBe("permission-continued");
+    await vi.advanceTimersByTimeAsync(6_000);
+    controller.dispatch({ type: "USER_RESUME" });
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+    expect(controller.state.status).toBe("paused");
+    expect(controller.state.lastLifecycleSignal).toBe("permission-required");
     controller.dispose();
   });
 
@@ -440,6 +442,26 @@ describe("RunController permission recovery", () => {
     expect(controller.state.lastUserText).toBe("I approved the GitHub prompt");
     expect(controller.state.status).toBe("cooldown");
     expect(controller.state.lastLifecycleSignal).toBe("interruption-resumed");
+    controller.dispose();
+  });
+});
+
+describe("RunController durable permission recovery", () => {
+  it("does not auto-submit after a permission prompt disappears or the page reloads", async () => {
+    vi.useFakeTimers();
+    const first = makeController(streamingState());
+    mocks.queryGuideTarget.mockReturnValue(document.createElement("div"));
+    emitChatState({ version: 1, event: "generation-interrupted" });
+    expect(first.state.lastLifecycleSignal).toBe("permission-required");
+    const saved = first.state;
+    first.dispose();
+    mocks.queryGuideTarget.mockReturnValue(null);
+    const controller = makeController(saved);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(controller.state.status).toBe("paused");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    emitChatState({ version: 1, event: "generation-start", requestId: "approved" });
+    expect(controller.state.status).toBe("streaming");
     controller.dispose();
   });
 });
