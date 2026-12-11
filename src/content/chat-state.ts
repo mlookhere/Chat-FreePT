@@ -11,6 +11,7 @@ export interface ChatStateEvent {
     | "stream-status";
   requestId?: string;
   conversationId?: string;
+  generationRequestId?: string | null;
   marker?: {
     status: string;
     version: number;

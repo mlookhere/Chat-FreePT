@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
         | "stream-status";
       requestId?: string;
       conversationId?: string;
+      generationRequestId?: string | null;
       marker?: { status: string; version: number; text: string } | null;
       status?: string;
       reason?: string;

@@ -152,13 +152,14 @@ describe("state machine permission boundary", () => {
     expect(waiting.state.status).toBe("paused");
     expect(waiting.state.lastLifecycleSignal).toBe("permission-required");
     expect(waiting.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
-    expect(reduce(waiting.state, { type: "RECOVERY_CONTINUE" }, settings).state).toBe(waiting.state);
-    expect(reduce(waiting.state, { type: "STREAM_STARTED" }, settings).state.status).toBe("streaming");
+    const recovery = reduce(waiting.state, { type: "RECOVERY_CONTINUE" }, settings);
+    expect(recovery.state).toBe(waiting.state);
+    const resumed = reduce(waiting.state, { type: "STREAM_STARTED" }, settings);
+    expect(resumed.state.status).toBe("streaming");
 
     const manuallyPaused = reduce(toStreaming(start()), { type: "USER_PAUSE" }, settings).state;
-    expect(reduce(manuallyPaused, { type: "PERMISSION_REQUIRED" }, settings).state).toBe(
-      manuallyPaused,
-    );
+    const ignored = reduce(manuallyPaused, { type: "PERMISSION_REQUIRED" }, settings);
+    expect(ignored.state).toBe(manuallyPaused);
   });
 });
 

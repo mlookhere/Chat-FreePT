@@ -289,15 +289,22 @@ export class RunController {
         this.onGenerationComplete(event);
         return;
       case "stream-status":
-        if (event.status === "COMPLETE" && this.isReplyInProgress()) {
-          this.scheduleNetworkSettleFallback(event.requestId ?? "status");
-        }
+        this.onStreamStatus(event);
         return;
       case "generation-aborted":
         this.networkActive = false;
         this.onGenerationAborted(event);
         return;
     }
+  }
+
+  private onStreamStatus(event: ChatStateEvent): void {
+    if (event.status !== "COMPLETE" || !this.isReplyInProgress()) return;
+    if (this.networkCompletedCurrentTurn) return;
+    if ((event.generationRequestId ?? null) !== (this.networkRequestId ?? null)) return;
+    // A status poll cannot prove that an open generation transport has finished.
+    if (this.networkActive) return;
+    this.scheduleNetworkSettleFallback(event.requestId ?? "status");
   }
 
   private isObsoleteNetworkEvent(event: ChatStateEvent): boolean {
@@ -889,6 +896,9 @@ export class RunController {
   }
 
   private armExpectedReply(kind: PromptKind): void {
+    this.clearNetworkSettleTimer();
+    this.networkRequestId = undefined;
+    this.networkCompletedCurrentTurn = false;
     const baselineAssistantKey = lastAssistantMessage()?.key;
     let baselineUserKey: string | undefined;
     if (kind === "queued_user_text") {

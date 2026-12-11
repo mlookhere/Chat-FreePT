@@ -18,6 +18,7 @@ interface ChatStatePayload {
     | "stream-status";
   requestId?: string;
   conversationId?: string;
+  generationRequestId?: string | null;
   marker?: NetworkMarker | null;
   status?: string;
   reason?: string;
@@ -60,12 +61,9 @@ function method(input: RequestInfo | URL, init?: RequestInit): string {
   return input instanceof Request ? input.method.toUpperCase() : "GET";
 }
 
-type RequestScope = Pick<ChatStatePayload, "requestId" | "conversationId">;
+type RequestScope = Pick<ChatStatePayload, "requestId" | "conversationId" | "generationRequestId">;
 
-async function inspectConversationResponse(
-  response: Response,
-  scope: RequestScope,
-): Promise<void> {
+async function inspectConversationResponse(response: Response, scope: RequestScope): Promise<void> {
   try {
     const raw = await response.text();
     emit({ event: "generation-complete", ...scope, marker: extractNetworkMarker(raw) });
@@ -90,10 +88,20 @@ async function inspectStreamStatus(response: Response, scope: RequestScope): Pro
   }
 }
 
+function generationForStatus(
+  generation: RequestScope | undefined,
+  poll: RequestScope,
+): string | null {
+  if (!generation) return null;
+  if (generation.conversationId && generation.conversationId !== poll.conversationId) return null;
+  return generation.requestId ?? null;
+}
+
 function install(): void {
   if (installed) return;
   installed = true;
   const nativeFetch = window.fetch.bind(window);
+  let latestGeneration: RequestScope | undefined;
 
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const path = pathname(input);
@@ -106,7 +114,11 @@ function install(): void {
     const conversationId = statusConversation?.[1] ?? conversationIdFromUrl(location.href);
     const scope: RequestScope = { requestId, ...(conversationId ? { conversationId } : {}) };
 
-    if (isConversation) emit({ event: "generation-start", ...scope });
+    if (isConversation) {
+      latestGeneration = scope;
+      emit({ event: "generation-start", ...scope });
+    }
+    if (isStreamStatus) scope.generationRequestId = generationForStatus(latestGeneration, scope);
     if (isStop) emit({ event: "generation-interrupted", ...scope, reason: "stop_conversation" });
 
     try {

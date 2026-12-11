@@ -289,6 +289,51 @@ describe("RunController network conversation isolation", () => {
   });
 });
 
+describe("RunController stream status correlation", () => {
+  it("does not use an older or unscoped status poll to finish an active generation", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    emitChatState({ version: 1, event: "generation-start", requestId: "current" });
+    for (const generationRequestId of ["older", null, "current"]) {
+      emitChatState({
+        version: 1,
+        event: "stream-status",
+        requestId: "poll",
+        generationRequestId,
+        status: "COMPLETE",
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(controller.state.status).toBe("streaming");
+      expect(mocks.clickSend).not.toHaveBeenCalled();
+    }
+    emitChatState({
+      version: 1,
+      event: "generation-complete",
+      requestId: "current",
+      marker: { status: "TESTING", version: 1, text: "CHATFREEPT_STATUS: Testing" },
+    });
+    expect(controller.state.status).toBe("awaiting_user");
+    controller.dispose();
+  });
+
+  it("rejects a delayed poll for a generation no longer tracked", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    emitChatState({
+      version: 1,
+      event: "stream-status",
+      requestId: "old-poll",
+      generationRequestId: "old-generation",
+      status: "COMPLETE",
+    });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(controller.state.status).toBe("streaming");
+    expect(controller.state.nudges).toBe(0);
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});
+
 describe("RunController network completion reconciliation", () => {
   it("ignores completion and abort events from a superseded network request", () => {
     const controller = makeController(streamingState());
