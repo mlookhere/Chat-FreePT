@@ -38,10 +38,8 @@ export function parseRolloverBinding(raw: string | null): RolloverBinding | null
 
 /** A source revisit or foreign Project must never consume the pending checkpoint. */
 export function matchesRolloverScope(binding: RolloverBinding, href: string): boolean {
-  return (
-    freshConversationUrl(href) === binding.scope &&
-    conversationIdFromUrl(href) !== binding.sourceId
-  );
+  const sameScope = freshConversationUrl(href) === binding.scope;
+  return sameScope && conversationIdFromUrl(href) !== binding.sourceId;
 }
 
 export function conversationIdFromUrl(href: string): string | null {

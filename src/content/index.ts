@@ -16,6 +16,7 @@ import type { ContentRequest } from "../common/types";
 import { ensureChatStateBridge } from "./chat-state";
 import { DiagnosticsRecorder } from "./diagnostics";
 import { createExtensionContextGuard } from "./extension-context";
+import { recoverPreallocatedHandoff } from "./handoff-recovery";
 import {
   conversationIdFromUrl,
   freshConversationUrl,
@@ -345,7 +346,7 @@ async function initConversation(convId: string): Promise<void> {
   if (contextGuard.invalidated) return;
   if (!validPendingHandoff(state)) {
     if (locked) await releaseOwnedLock(convId);
-    log.warn("Pending handoff binding does not match the saved project; automation not started.");
+    log.warn("Pending handoff binding mismatch; automation not started.");
     panel?.render(state, true);
     return;
   }
@@ -395,7 +396,12 @@ async function activateComposerPage(): Promise<void> {
     onDiagnosticsExport: () => diagnostics.exportFile(),
     onContextInvalidated: () => contextGuard.invalidate(),
   });
-  await initConversation(conversationKeyFromLocation());
+  const href = location.href;
+  const binding = readRollover();
+  if (binding && (await recoverPreallocatedHandoff(binding, href, tabNonce))) {
+    clearRollover(binding.pendingId);
+  }
+  if (!contextGuard.invalidated) await initConversation(conversationKeyFromLocation());
   if (!contextGuard.invalidated) log.info("Chat FreePT ready");
 }
 

@@ -285,11 +285,12 @@ export function buildHandoffPrompt(state: RunState): string {
   const repo = state.repo ?? "(repository missing)";
   const phase =
     state.phase === "developing" || state.phase === "testing" ? "Developing" : "Planning";
-  return renderTemplate(HANDOFF_TEMPLATE, {
+  const prompt = renderTemplate(HANDOFF_TEMPLATE, {
     REPO: repo,
     PHASE: phase,
     ULTRA_CODE: ULTRA_CODE_CONTRACT,
     CI_CONTRACT: CI_CONTRACT_BLOCK,
     MARKER: MARKER_BLOCK,
   });
+  return state.handoffReceipt ? `${prompt}\n\nHandoff reference: ${state.handoffReceipt}` : prompt;
 }

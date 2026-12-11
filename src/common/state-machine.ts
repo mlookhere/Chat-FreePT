@@ -213,6 +213,7 @@ export function prepareConversationHandoff(
     nudges: 0,
     repliesSinceContract: 0,
     handoffPending: true,
+    handoffReceipt: conversationId,
     lastLifecycleSignal: "conversation-handoff",
     updatedAt: now,
     log: [
