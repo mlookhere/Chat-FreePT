@@ -5,6 +5,7 @@ on:
     branches: [dev]
   pull_request:
     branches: [dev]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read
