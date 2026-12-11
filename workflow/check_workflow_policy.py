@@ -12,6 +12,10 @@ CONFIG = ROOT / ".chatfreept" / "github.json"
 DEPENDABOT = ROOT / ".github" / "dependabot.yml"
 
 RULES = [
+    (
+        re.compile(r"(?im)^\s*(?:-\s*)?uses\s*:\s*['\"]?anthropics/claude-code-action@"),
+        "external Claude agent workflows are not permitted in ChatGPT-only CI",
+    ),
     (re.compile(r"(?im)^\s*permissions\s*:\s*write-all\s*$"), "workflow grants write-all permissions"),
     (re.compile(r"(?im)^\s*persist-credentials\s*:\s*true\s*$"), "checkout persists repository credentials"),
     (
