@@ -465,7 +465,8 @@ def resolved_python() -> str:
 
 
 def ci_home_dir() -> Path:
-    return Path(os.environ.get("CLAUDE_CI_HOME", Path.home() / ".local/share/claude-code-ci/v2"))
+    override = os.environ.get("CHATFREEPT_CI_HOME") or os.environ.get("CLAUDE_CI_HOME")
+    return Path(override) if override else Path.home() / ".local/share/chatfreept-ci/v1"
 
 
 def doctor_environment(interpreter: str) -> tuple[list[str], list[str]]:
