@@ -48,6 +48,27 @@ describe("parseMarker", () => {
     expect(marker?.raw).toContain("Continue");
   });
 
+  it("preserves CI checkpoint fields even when URL appears last", () => {
+    const fields = [
+      "BRANCH: work/42-test",
+      "ISSUE: https://github.com/owner/repo/issues/42",
+      "PR: https://github.com/owner/repo/pull/43",
+      "CI: Running",
+      "CHECKS: 1 passed, 2 pending",
+      "ACTIONS: https://github.com/owner/repo/actions/runs/123",
+      "URL: https://github.com/owner/repo",
+    ];
+    expect(parseMarker(reply("Continue", fields.join("\n")))).toMatchObject({
+      branch: "work/42-test",
+      issue: "https://github.com/owner/repo/issues/42",
+      pr: "https://github.com/owner/repo/pull/43",
+      ci: "Running",
+      checks: "1 passed, 2 pending",
+      actions: "https://github.com/owner/repo/actions/runs/123",
+      url: "https://github.com/owner/repo",
+    });
+  });
+
   it("takes the LAST marker when the spec is quoted earlier", () => {
     const text = [
       "The protocol says to end with:",

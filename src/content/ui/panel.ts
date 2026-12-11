@@ -1,44 +1,35 @@
 import type { MachineEvent } from "../../common/state-machine";
 import { normalizeRepositoryInput } from "../../common/repository";
 import type { RunState } from "../../common/types";
+import { captureNativeDraft, clearNativeDraft, type NativeDraft } from "../composer";
 import type { DiagnosticsStatus } from "../diagnostics";
+import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
 import { NativeComposerHost } from "./native-composer";
-import { PANEL_CSS } from "./styles";
+import { OVERLAY_CSS, PANEL_CSS } from "./styles";
 import {
   airplaneSvg,
   launcherState,
   panelViewKey,
   renderPanelBody,
-  renderPanelShell,
   repositorySetupHtml,
   updateDiagnosticsDom,
   updatePanelDynamic,
 } from "./view";
 
 export interface PanelHooks {
-  onEvent: (event: MachineEvent) => void;
+  onEvent: (event: MachineEvent, draft?: NativeDraft) => Promise<boolean> | void;
   getHandoffPrompt: () => string;
   getDiagnosticsStatus?: () => DiagnosticsStatus;
   onDiagnosticsStart?: () => void;
   onDiagnosticsStop?: () => void;
   onDiagnosticsExport?: () => void;
+  onContextInvalidated?: () => void;
 }
 
 interface OnboardingState {
   setupShown: boolean;
 }
-
-const FREEPT_INPUT_EVENTS = [
-  "keydown",
-  "keyup",
-  "beforeinput",
-  "input",
-  "paste",
-  "compositionstart",
-  "compositionupdate",
-  "compositionend",
-] as const;
 
 const ONBOARDING_KEY = "cfpt:onboarding:v1";
 const DEFAULT_ONBOARDING: OnboardingState = {
@@ -51,13 +42,13 @@ function normalizeOnboarding(value: unknown): OnboardingState {
   return { setupShown: candidate.setupShown === true };
 }
 
-/** Native-feeling launcher plus an in-place extended composer that replaces ChatGPT's visible bar. */
+/** Native launcher and additive controls; ChatGPT retains its own editor. */
 export class Panel {
   private readonly host: HTMLSpanElement;
   private readonly launcherShadow: ShadowRoot;
   private readonly launcher: HTMLButtonElement;
   private readonly overlayHost: HTMLDivElement;
-  private readonly shadow: ShadowRoot;
+  private readonly overlayStyle = document.createElement("style");
   private readonly takeoverBackdropEl: HTMLDivElement;
   private readonly panelEl: HTMLDivElement;
   private readonly setupBackdropEl: HTMLDivElement;
@@ -65,11 +56,16 @@ export class Panel {
   private readonly mountObserver: MutationObserver;
   private readonly themeObserver: MutationObserver;
   private lastViewKey = "";
+  private lastConversationId = "";
   private stopArmed = false;
+  private queueSavePending = false;
+  private runStartedAt = 0;
+  private savedIdea = "";
+  private passive = false;
+  private queueSaveStatus = "";
   private mountQueued = false;
   private disposed = false;
   private onboarding = { ...DEFAULT_ONBOARDING };
-  private lastIntegratedField: HTMLInputElement | HTMLTextAreaElement | null = null;
   private diagnosticsStatus: DiagnosticsStatus = { recording: false, records: 0, dropped: 0 };
 
   constructor(private readonly hooks: PanelHooks) {
@@ -81,17 +77,21 @@ export class Panel {
 
     const overlay = this.createOverlay();
     this.overlayHost = overlay.host;
-    this.shadow = overlay.shadow;
+    this.overlayStyle.textContent = OVERLAY_CSS;
+    document.head.appendChild(this.overlayStyle);
     this.takeoverBackdropEl = overlay.backdrop;
     this.panelEl = overlay.panel;
     this.setupBackdropEl = overlay.setup;
-    this.nativeComposer = new NativeComposerHost(this.overlayHost, () =>
-      this.focusIntegratedSurface(),
-    );
+    this.nativeComposer = new NativeComposerHost(this.overlayHost);
 
     this.bindEvents();
     this.mountObserver = new MutationObserver(() => this.scheduleMount());
-    this.mountObserver.observe(document.documentElement, { childList: true, subtree: true });
+    this.mountObserver.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-app-shell-active-page", "hidden", "aria-hidden"],
+    });
     this.themeObserver = new MutationObserver(() => this.nativeComposer.syncTheme());
     const themeOptions: MutationObserverInit = {
       attributes: true,
@@ -109,10 +109,11 @@ export class Panel {
   }
 
   withNativeComposerAccess<T>(task: () => Promise<T>): Promise<T> {
-    return this.nativeComposer.withAutomationAccess(task);
+    return task();
   }
 
   toggle(force?: boolean): void {
+    if (this.disposed) return;
     const show = force ?? this.takeoverBackdropEl.classList.contains("cfpt-hidden");
     this.takeoverBackdropEl.classList.toggle("cfpt-hidden", !show);
     this.panelEl.classList.toggle("cfpt-hidden", !show);
@@ -122,15 +123,16 @@ export class Panel {
     this.launcher.setAttribute("aria-label", show ? "Close Chat FreePT" : "Open Chat FreePT");
     if (show) {
       this.mount();
-      this.nativeComposer.activate();
-      queueMicrotask(() => this.focusIntegratedSurface());
     } else {
       this.setupBackdropEl.classList.add("cfpt-hidden");
-      this.nativeComposer.restore();
     }
   }
 
   render(state: RunState, passive = false): void {
+    if (this.disposed) return;
+    this.runStartedAt = state.startedAt;
+    this.savedIdea = state.idea;
+    this.passive = passive;
     const visualState = passive ? "attention" : launcherState(state);
     this.host.dataset["state"] = visualState;
     this.host.dataset["status"] = state.status;
@@ -138,29 +140,74 @@ export class Panel {
     this.launcher.dataset["state"] = visualState;
 
     const viewKey = panelViewKey(state, passive);
-    if (viewKey !== this.lastViewKey) {
+    if (viewKey !== this.lastViewKey || state.conversationId !== this.lastConversationId) {
       this.lastViewKey = viewKey;
       this.stopArmed = false;
-      this.panelEl.innerHTML = renderPanelShell(renderPanelBody(state, passive));
+      this.renderView(state, passive);
+      if (state.lastLifecycleSignal === "checkpoint-restored") this.toggle(true);
     }
+    this.syncProjectFields(state);
     updatePanelDynamic(this.panelEl, state, this.diagnosticsStatus);
     this.mount();
+  }
+
+  private syncProjectFields(state: RunState): void {
+    const field = this.panelEl.querySelector<HTMLInputElement>('[data-ref="reponame"]');
+    if (
+      field &&
+      field !== document.activeElement &&
+      field.value !== (state.repo ?? state.repoName)
+    ) {
+      field.value = state.repo ?? state.repoName;
+    }
+  }
+
+  private renderView(state: RunState, passive: boolean): void {
+    const sameConversation = this.lastConversationId === state.conversationId;
+    this.lastConversationId = state.conversationId;
+    const sections = this.panelEl.querySelectorAll<HTMLDetailsElement>("details[open]");
+    const openSections = sameConversation
+      ? Array.from(sections, (el) => el.dataset["section"])
+      : [];
+    const active = document.activeElement;
+
+    this.panelEl.innerHTML = renderPanelBody(state, passive);
+    if (!sameConversation) {
+      this.queueSaveStatus = "";
+      return;
+    }
+    this.setQueueSaveStatus(this.queueSaveStatus);
+    for (const section of this.panelEl.querySelectorAll<HTMLDetailsElement>("details")) {
+      section.open = openSections.includes(section.dataset["section"]);
+    }
+    this.restoreFieldFocus(active);
+  }
+
+  private restoreFieldFocus(active: Element | null): void {
+    if (!(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)) return;
+    if (active.isConnected && !this.overlayHost.contains(active)) return;
+    const ref = active.dataset["ref"];
+    if (!ref) return;
+    const field = Array.from(
+      this.panelEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea"),
+    ).find((candidate) => candidate.dataset["ref"] === ref);
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(active.selectionStart, active.selectionEnd);
   }
 
   dispose(): void {
     this.disposed = true;
     this.mountObserver.disconnect();
     this.themeObserver.disconnect();
-    window.removeEventListener("focusin", this.guardNativeFocusCapture, true);
-    for (const type of FREEPT_INPUT_EVENTS) {
-      window.removeEventListener(type, this.isolateFreePtInputCapture, true);
-    }
-    this.nativeComposer.restore(false);
+    this.nativeComposer.dispose();
     this.host.remove();
     this.overlayHost.remove();
+    this.overlayStyle.remove();
   }
 
   async acknowledgeSetup(): Promise<void> {
+    if (this.disposed) return;
     this.setupBackdropEl.classList.add("cfpt-hidden");
     if (this.host.dataset["expanded"] === "true") this.panelEl.classList.remove("cfpt-hidden");
     this.onboarding.setupShown = true;
@@ -219,7 +266,6 @@ export class Panel {
 
   private createOverlay(): {
     host: HTMLDivElement;
-    shadow: ShadowRoot;
     backdrop: HTMLDivElement;
     panel: HTMLDivElement;
     setup: HTMLDivElement;
@@ -228,47 +274,56 @@ export class Panel {
     host.id = "cfpt-overlay-root";
     host.dataset["cfptHost"] = "overlay";
     host.dataset["expanded"] = "false";
-    const shadow = host.attachShadow({ mode: "closed" });
-    appendStyle(shadow);
+    // Keep editable controls in the light DOM so page-level shortcuts see the real input.
 
     const backdrop = document.createElement("div");
     backdrop.className = "cfpt-takeover-backdrop cfpt-hidden";
     const panel = document.createElement("div");
     panel.className = "cfpt-panel cfpt-hidden";
     panel.setAttribute("role", "region");
-    panel.setAttribute("aria-label", "Chat FreePT extended composer");
+    panel.setAttribute("aria-label", "Chat FreePT controls");
     backdrop.appendChild(panel);
-    shadow.appendChild(backdrop);
+    host.appendChild(backdrop);
 
     const setup = document.createElement("div");
     setup.className = "cfpt-setup-backdrop cfpt-hidden";
-    shadow.appendChild(setup);
-    return { host, shadow, backdrop, panel, setup };
+    host.appendChild(setup);
+    return { host, backdrop, panel, setup };
   }
 
   private bindEvents(): void {
-    this.shadow.addEventListener("click", (event) => {
+    this.overlayHost.addEventListener("click", (event) => {
       this.stopComposerPropagation(event);
       this.onClick(event);
     });
-    this.shadow.addEventListener("pointerdown", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("mousedown", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("focusin", (event) => {
-      this.rememberIntegratedFocus(event);
+    this.overlayHost.addEventListener("pointerdown", (event) =>
+      this.stopComposerPropagation(event),
+    );
+    this.overlayHost.addEventListener("mousedown", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("focusin", (event) => {
       this.stopComposerPropagation(event);
     });
-    this.shadow.addEventListener("beforeinput", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("input", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("paste", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("compositionstart", (event) =>
+    this.overlayHost.addEventListener("beforeinput", (event) =>
       this.stopComposerPropagation(event),
     );
-    this.shadow.addEventListener("compositionupdate", (event) =>
+    this.overlayHost.addEventListener("input", (event) => {
+      this.stopComposerPropagation(event);
+      const field = event.target;
+      if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+        this.persistProjectDraftField(field);
+      }
+    });
+    for (const type of ["copy", "cut", "paste"]) {
+      this.overlayHost.addEventListener(type, (event) => this.stopComposerPropagation(event));
+    }
+    for (const type of ["compositionstart", "compositionupdate"]) {
+      this.overlayHost.addEventListener(type, (event) => this.stopComposerPropagation(event));
+    }
+    this.overlayHost.addEventListener("compositionend", (event) =>
       this.stopComposerPropagation(event),
     );
-    this.shadow.addEventListener("compositionend", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("keyup", (event) => this.stopComposerPropagation(event));
-    this.shadow.addEventListener("keydown", (event) => {
+    this.overlayHost.addEventListener("keyup", (event) => this.stopComposerPropagation(event));
+    this.overlayHost.addEventListener("keydown", (event) => {
       this.stopComposerPropagation(event);
       this.onKeyDown(event);
     });
@@ -278,96 +333,16 @@ export class Panel {
     this.setupBackdropEl.addEventListener("click", (event) => {
       if (event.target === this.setupBackdropEl) void this.acknowledgeSetup();
     });
-    window.addEventListener("focusin", this.guardNativeFocusCapture, true);
-    for (const type of FREEPT_INPUT_EVENTS) {
-      window.addEventListener(type, this.isolateFreePtInputCapture, true);
-    }
-  }
-
-  private readonly isolateFreePtInputCapture = (event: Event): void => {
-    if (this.host.dataset["expanded"] !== "true") return;
-    const path = event.composedPath();
-    const fromFreePt = path.includes(this.overlayHost);
-    const fromGuardedNative = this.nativeComposer.isGuardedPath(path);
-    if (!fromFreePt && !fromGuardedNative) return;
-
-    if (event.type === "paste" && this.redirectPaste(event)) {
-      event.stopImmediatePropagation();
-      return;
-    }
-    if (fromFreePt && event.type === "input") {
-      const field = this.activeIntegratedTextField();
-      if (field) this.persistProjectDraftField(field);
-    }
-    if (event instanceof KeyboardEvent && event.key === "Escape") this.onKeyDown(event);
-    event.stopImmediatePropagation();
-  };
-
-  private redirectPaste(event: Event): boolean {
-    const field = this.activeIntegratedTextField();
-    const clipboardData = (event as ClipboardEvent).clipboardData;
-    if (!field || field.readOnly || field.disabled || !clipboardData) return false;
-
-    event.preventDefault();
-    const text = clipboardData.getData("text/plain");
-    const start = field.selectionStart ?? field.value.length;
-    const end = field.selectionEnd ?? start;
-    // Own the paste without emitting a composed synthetic input event. ChatGPT listens
-    // globally for composer input; re-dispatching here can re-enter its event machinery.
-    field.setRangeText(text, start, end, "end");
-    this.persistProjectDraftField(field);
-    this.lastIntegratedField = field;
-    field.focus({ preventScroll: true });
-    queueMicrotask(() => field.focus({ preventScroll: true }));
-    return true;
-  }
-
-  private activeIntegratedTextField(): HTMLInputElement | HTMLTextAreaElement | null {
-    const active = this.shadow.activeElement;
-    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return active;
-    return this.lastIntegratedField?.isConnected === true ? this.lastIntegratedField : null;
-  }
-
-  private rememberIntegratedFocus(event: Event): void {
-    const target = event.target;
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-      this.lastIntegratedField = target;
-    }
   }
 
   private persistProjectDraftField(field: HTMLInputElement | HTMLTextAreaElement): void {
     const ref = field.dataset["ref"];
-    if (ref !== "reponame" && ref !== "idea") return;
+    if (ref !== "reponame") return;
     this.hooks.onEvent({
       type: "USER_UPDATE_DRAFT",
       repoName: this.refValue("reponame"),
-      idea: this.refValue("idea"),
+      idea: this.savedIdea,
     });
-  }
-
-  private readonly guardNativeFocusCapture = (event: FocusEvent): void => {
-    if (this.host.dataset["expanded"] !== "true") return;
-    if (!this.nativeComposer.isGuardedTarget(event.target)) return;
-
-    event.stopImmediatePropagation();
-    const field = this.activeIntegratedTextField();
-    if (field) queueMicrotask(() => field.focus({ preventScroll: true }));
-  };
-
-  private focusIntegratedSurface(): void {
-    const target =
-      this.lastIntegratedField?.isConnected === true
-        ? this.lastIntegratedField
-        : (this.panelEl.querySelector<HTMLElement>(
-            '[data-ref="idea"], [data-ref="reply"], [data-ref="queue-next"], [data-ref="reponame"]',
-          ) ??
-          this.setupBackdropEl.querySelector<HTMLElement>("button, input, textarea") ??
-          this.panelEl.querySelector<HTMLElement>("button, input, textarea"));
-
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-      this.lastIntegratedField = target;
-    }
-    target?.focus({ preventScroll: true });
   }
 
   private stopComposerPropagation(event: Event): void {
@@ -400,7 +375,8 @@ export class Panel {
     try {
       const found = await chrome.storage.local.get(ONBOARDING_KEY);
       this.onboarding = normalizeOnboarding(found[ONBOARDING_KEY]);
-    } catch {
+    } catch (error) {
+      if (this.handleInvalidatedContext(error)) return;
       this.onboarding = { ...DEFAULT_ONBOARDING };
     }
     if (this.disposed) return;
@@ -411,9 +387,16 @@ export class Panel {
   private async persistOnboarding(): Promise<void> {
     try {
       await chrome.storage.local.set({ [ONBOARDING_KEY]: this.onboarding });
-    } catch {
-      // Onboarding persistence must never prevent the extension controls from operating.
+    } catch (error) {
+      this.handleInvalidatedContext(error);
     }
+  }
+
+  private handleInvalidatedContext(error: unknown): boolean {
+    if (!isExtensionContextInvalidated(error)) return false;
+    this.dispose();
+    queueMicrotask(() => this.hooks.onContextInvalidated?.());
+    return true;
   }
 
   private showLauncherTip(): void {
@@ -421,7 +404,7 @@ export class Panel {
     this.host.dataset["onboarding"] = "tip";
     this.host.dataset["highlighted"] = "true";
     const tooltip = this.launcherShadow.querySelector<HTMLElement>("#cfpt-launcher-tooltip");
-    if (tooltip) tooltip.textContent = "Chat FreePT — click to extend this composer";
+    if (tooltip) tooltip.textContent = "Chat FreePT — open automation controls";
   }
 
   private showSetupPanel(): void {
@@ -439,7 +422,7 @@ export class Panel {
   }
 
   private scheduleMount(): void {
-    if (this.mountQueued) return;
+    if (this.disposed || this.mountQueued) return;
     this.mountQueued = true;
     queueMicrotask(() => {
       this.mountQueued = false;
@@ -448,19 +431,32 @@ export class Panel {
   }
 
   private mount(): void {
+    if (this.disposed) return;
     const plus = queryGuideTarget("composerPlusButton");
     if (plus?.parentElement) {
       if (plus.nextElementSibling !== this.host) plus.insertAdjacentElement("afterend", this.host);
       this.host.dataset["fallback"] = "false";
     } else {
-      const anchor = this.nativeComposer.surface() ?? query("composerHeader");
+      const anchor =
+        this.nativeComposer.surface() ?? this.nativeComposer.form() ?? query("composerHeader");
       if (anchor && this.host.parentElement !== anchor) anchor.appendChild(this.host);
+      if (!anchor) this.host.remove();
       this.host.dataset["fallback"] = "true";
     }
 
     this.nativeComposer.mountOverlay();
     this.nativeComposer.syncTheme();
-    if (this.host.dataset["expanded"] === "true") this.nativeComposer.activate();
+  }
+
+  private replyInChat(button: HTMLElement): void {
+    const editor = query("composer");
+    if (editor instanceof HTMLElement) {
+      this.toggle(false);
+      editor.focus();
+      if (editor === document.activeElement || editor.contains(document.activeElement)) return;
+      this.toggle(true);
+    }
+    button.textContent = "Chat editor unavailable — try again";
   }
 
   private onClick(event: Event): void {
@@ -472,7 +468,8 @@ export class Panel {
         this.toggle(false);
         break;
       case "start":
-        this.startProject();
+      case "startsaved":
+        this.startProject(target.dataset["action"] === "startsaved");
         break;
       case "startdev":
         this.hooks.onEvent({ type: "USER_START_DEVELOPMENT" });
@@ -487,7 +484,7 @@ export class Panel {
         this.hooks.onEvent({ type: "COOLDOWN_ELAPSED" });
         break;
       case "reply":
-        this.sendReply();
+        this.replyInChat(target);
         break;
       case "stop":
         this.stopRun(target);
@@ -498,14 +495,16 @@ export class Panel {
       case "copyhandoff":
         this.copyHandoff(target);
         break;
-      case "showqueue":
-        this.showQueueEditor();
+      default:
+        this.onSecondaryAction(target);
         break;
-      case "hidequeue":
-        this.hideQueueEditor();
-        break;
+    }
+  }
+
+  private onSecondaryAction(target: HTMLElement): void {
+    switch (target.dataset["action"]) {
       case "savequeue":
-        this.saveQueuedMessage();
+        void this.saveQueuedMessage();
         break;
       case "queue-up":
         this.hooks.onEvent({
@@ -530,6 +529,13 @@ export class Panel {
       case "clearqueue":
         this.hooks.onEvent({ type: "USER_CLEAR_QUEUE" });
         break;
+      case "queue-delivered":
+      case "queue-retry":
+        this.hooks.onEvent({
+          type: "USER_RESOLVE_QUEUE",
+          delivered: target.dataset["action"] === "queue-delivered",
+        });
+        break;
       case "setup-open":
         this.showSetupPanel();
         break;
@@ -548,8 +554,10 @@ export class Panel {
     }
   }
 
-  private startProject(): void {
-    const idea = this.refValue("idea").trim();
+  private startProject(useSaved: boolean): void {
+    if (this.passive) return;
+    const draft = useSaved ? null : captureNativeDraft();
+    const idea = useSaved ? this.savedIdea.trim() : draft?.text.trim();
     const rawRepo = this.refValue("reponame");
     const repo = normalizeRepositoryInput(rawRepo);
     if (!repo) {
@@ -557,40 +565,73 @@ export class Panel {
       if (error) error.textContent = "Enter a valid owner/repo or root GitHub repository URL.";
       return;
     }
-    if (!idea) return;
-    this.hooks.onEvent({
-      type: "USER_START",
-      idea,
-      repoMode: "existing",
-      repoName: repo,
-    });
+    if (!idea) {
+      const error = this.panelEl.querySelector<HTMLElement>('[data-ref="brief-error"]');
+      if (error) error.textContent = "Write a plain-text project brief in chat first.";
+      return;
+    }
+    const event = { type: "USER_START", idea, repoMode: "existing", repoName: repo } as const;
+    if (draft) this.hooks.onEvent(event, draft);
+    else this.hooks.onEvent(event);
   }
 
-  private sendReply(): void {
-    const text = this.refValue("reply");
-    if (!text.trim()) return;
-    this.hooks.onEvent({ type: "USER_REPLY", text });
+  private async saveQueuedMessage(): Promise<void> {
+    if (this.queueSavePending || this.passive) return;
+    const draft = captureNativeDraft();
+    if (!draft) {
+      this.setQueueSaveStatus("Enter plain text in chat. Send attachments directly in chat.");
+      return;
+    }
+    const conversationId = this.lastConversationId;
+    const startedAt = this.runStartedAt;
+    this.queueSavePending = true;
+    this.setQueueSaveStatus("Saving…");
+    try {
+      const saved = await this.hooks.onEvent({
+        type: "USER_QUEUE_NEXT",
+        text: draft.text.trim(),
+        nativeDraft: true,
+      });
+      if (!this.isCurrentRun(conversationId, startedAt)) return;
+      this.finishQueueSave(saved === true, draft);
+    } catch {
+      if (this.isCurrentRun(conversationId, startedAt)) {
+        this.finishQueueSave(false, draft);
+      }
+    } finally {
+      this.queueSavePending = false;
+    }
   }
 
-  private showQueueEditor(): void {
-    const editor = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-editor"]');
-    editor?.classList.remove("cfpt-hidden");
-    this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')?.focus();
+  private isCurrentRun(conversationId: string, startedAt: number): boolean {
+    return (
+      !this.disposed &&
+      !this.passive &&
+      conversationId === this.lastConversationId &&
+      startedAt === this.runStartedAt
+    );
   }
 
-  private hideQueueEditor(): void {
-    this.panelEl
-      .querySelector<HTMLElement>('[data-ref="queue-editor"]')
-      ?.classList.add("cfpt-hidden");
+  private finishQueueSave(saved: boolean, draft: NativeDraft): void {
+    if (!saved) {
+      this.setQueueSaveStatus("Save not confirmed. Check the queue before trying again.");
+      return;
+    }
+    const cleared = clearNativeDraft(draft);
+    if (cleared) {
+      this.hooks.onEvent({ type: "USER_QUEUE_DRAFT_CLEARED", text: draft.text.trim() });
+    }
+    this.setQueueSaveStatus(
+      cleared
+        ? "Message queued."
+        : "Message queued. Draft preserved; queue again to retry clearing, not resend.",
+    );
   }
 
-  private saveQueuedMessage(): void {
-    const input = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    const text = input?.value.trim() ?? "";
-    if (!text) return;
-    this.hooks.onEvent({ type: "USER_QUEUE_NEXT", text });
-    if (input) input.value = "";
-    this.hideQueueEditor();
+  private setQueueSaveStatus(message: string): void {
+    this.queueSaveStatus = message;
+    const status = this.panelEl.querySelector<HTMLElement>('[data-ref="queue-save-status"]');
+    if (status) status.textContent = message;
   }
 
   private stopRun(target: HTMLElement): void {

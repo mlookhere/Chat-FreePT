@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { lastAssistantMessage, lastUserMessageText } from "../src/content/transcript";
+import {
+  lastAssistantMessage,
+  lastUserMessageText,
+  toolCallIndicatorVisible,
+} from "../src/content/transcript";
 
 function mountAssistant(attrs: string, text: string): HTMLElement {
   document.body.innerHTML = `<main><div data-message-author-role="assistant" ${attrs}></div></main>`;
@@ -50,5 +54,29 @@ describe("user transcript context", () => {
         <section data-testid="conversation-turn-3" data-turn="user">latest user instruction</section>
       </main>`;
     expect(lastUserMessageText()).toBe("latest user instruction");
+  });
+});
+
+describe("tool indicator lifecycle", () => {
+  it("does not treat retained tool markup inside a completed turn as active", () => {
+    document.body.innerHTML = `<main><section data-talvt-turn-state="complete">
+      <div data-message-author-role="assistant"><div data-testid="tool-result" aria-busy="true">Working</div></div>
+    </section></main>`;
+    expect(toolCallIndicatorVisible()).toBe(false);
+  });
+
+  it("still detects a tool in the current unfinished assistant turn", () => {
+    document.body.innerHTML = `<main><section data-talvt-turn-state="streaming">
+      <div data-message-author-role="assistant"><div data-testid="tool-result" aria-busy="true">Working</div></div>
+    </section></main>`;
+    expect(toolCallIndicatorVisible()).toBe(true);
+  });
+
+  it("ignores a previous tool card once a new user turn appears", () => {
+    document.body.innerHTML = `<main>
+      <div data-message-author-role="assistant"><div data-testid="tool-result">Working</div></div>
+      <div data-message-author-role="user">Next instruction</div>
+    </main>`;
+    expect(toolCallIndicatorVisible()).toBe(false);
   });
 });

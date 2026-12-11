@@ -104,6 +104,7 @@ describe("state persistence context", () => {
     expect(sent.state.status).toBe("inserting");
     expect(sent.state.lastUserText).toBe("make the transition seamless");
     expect(sent.state.queuedUserTexts).toBeUndefined();
+    expect(sent.state.pendingQueuedUserText).toBe("make the transition seamless");
     expect(sent.effects).toContainEqual({
       do: "insertAndSend",
       kind: "queued_user_text",
@@ -138,22 +139,27 @@ describe("state persistence context", () => {
     expect(recovered.state.status).toBe("cooldown");
     expect(recovered.effects).toContainEqual({ do: "startCooldown", ms: 1000 });
   });
+});
 
-  it("recovers only an interrupted permission flow", () => {
+describe("state machine permission boundary", () => {
+  it("requires manual approval and preserves deliberate pauses", () => {
     const interrupted = reduce(
       toStreaming(start()),
       { type: "STREAM_INTERRUPTED", reason: "Generation stopped in ChatGPT" },
       settings,
     ).state;
-    const recovered = reduce(interrupted, { type: "PERMISSION_CONTINUED" }, settings);
-    expect(recovered.state.status).toBe("streaming");
-    expect(recovered.state.lastLifecycleSignal).toBe("permission-continued");
-    expect(recovered.effects).toContainEqual({ do: "reconcile" });
+    const waiting = reduce(interrupted, { type: "PERMISSION_REQUIRED" }, settings);
+    expect(waiting.state.status).toBe("paused");
+    expect(waiting.state.lastLifecycleSignal).toBe("permission-required");
+    expect(waiting.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
+    const recovery = reduce(waiting.state, { type: "RECOVERY_CONTINUE" }, settings);
+    expect(recovery.state).toBe(waiting.state);
+    const resumed = reduce(waiting.state, { type: "STREAM_STARTED" }, settings);
+    expect(resumed.state.status).toBe("streaming");
 
     const manuallyPaused = reduce(toStreaming(start()), { type: "USER_PAUSE" }, settings).state;
-    expect(reduce(manuallyPaused, { type: "PERMISSION_CONTINUED" }, settings).state).toBe(
-      manuallyPaused,
-    );
+    const ignored = reduce(manuallyPaused, { type: "PERMISSION_REQUIRED" }, settings);
+    expect(ignored.state).toBe(manuallyPaused);
   });
 });
 
@@ -661,5 +667,191 @@ describe("state machine user recovery after handoff", () => {
       state = reduce(state, { type: "USER_RESUME" }, settings).state;
     }
     expect(state.log.length).toBeLessThanOrEqual(200);
+  });
+});
+
+function reserved(): RunState {
+  return drive(toStreaming(start()), [
+    { type: "USER_QUEUE_NEXT", text: "first" },
+    { type: "USER_QUEUE_NEXT", text: "second" },
+    { type: "REPLY_COMPLETE", marker: marker("CONTINUE"), text: "" },
+    { type: "COOLDOWN_ELAPSED" },
+  ]).state;
+}
+
+describe("durable native draft receipts", () => {
+  it("deduplicates native draft retries after serialization without dropping ordinary repeats", () => {
+    const event = { type: "USER_QUEUE_NEXT", text: "draft", nativeDraft: true } as const;
+    const accepted = reduce(toStreaming(start()), event, settings).state;
+    const restored = JSON.parse(JSON.stringify(accepted)) as RunState;
+    const retried = reduce(restored, event, settings);
+    expect(retried.state.queuedUserTexts).toEqual(["draft"]);
+    expect(retried.state.queuedDraftText).toBe("draft");
+    expect(retried.effects).toEqual([]);
+    const repeated = reduce(
+      retried.state,
+      { type: "USER_QUEUE_NEXT", text: "draft" },
+      settings,
+    ).state;
+    expect(repeated.queuedUserTexts).toEqual(["draft", "draft"]);
+  });
+
+  it("allows another identical native draft after the previous clear is acknowledged", () => {
+    const event = { type: "USER_QUEUE_NEXT", text: "draft", nativeDraft: true } as const;
+    const accepted = reduce(toStreaming(start()), event, settings).state;
+    const cleared = reduce(
+      accepted,
+      { type: "USER_QUEUE_DRAFT_CLEARED", text: "draft" },
+      settings,
+    ).state;
+    expect(cleared.queuedDraftText).toBeUndefined();
+    expect(reduce(cleared, event, settings).state.queuedUserTexts).toEqual(["draft", "draft"]);
+  });
+
+  it("does not acknowledge a different draft and releases a removed receipt", () => {
+    const accepted = reduce(
+      toStreaming(start()),
+      { type: "USER_QUEUE_NEXT", text: "draft", nativeDraft: true },
+      settings,
+    ).state;
+    expect(
+      reduce(accepted, { type: "USER_QUEUE_DRAFT_CLEARED", text: "other" }, settings).state,
+    ).toBe(accepted);
+    const removed = reduce(accepted, { type: "USER_REMOVE_QUEUE", index: 0 }, settings).state;
+    expect(removed.queuedDraftText).toBeUndefined();
+  });
+});
+
+describe("queued delivery reservation", () => {
+  it("restores the message to the front when insertion fails", () => {
+    const result = reduce(reserved(), { type: "INSERT_FAIL", detail: "busy" }, settings).state;
+    expect(result.queuedUserTexts).toEqual(["first", "second"]);
+    expect(result.pendingQueuedUserText).toBeUndefined();
+  });
+
+  it("restores the message when paused before submission", () => {
+    const result = reduce(reserved(), { type: "USER_PAUSE" }, settings).state;
+    expect(result.queuedUserTexts).toEqual(["first", "second"]);
+    expect(result.pendingQueuedUserText).toBeUndefined();
+  });
+
+  it("retains uncertain delivery and clears only on confirmed send", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const failed = reduce(sending, { type: "SEND_FAIL", detail: "unconfirmed" }, settings).state;
+    expect(failed.pendingQueuedUserText).toBe("first");
+    const confirmed = drive(sending, [{ type: "STREAM_STARTED" }, { type: "SEND_OK" }]).state;
+    expect(confirmed.pendingQueuedUserText).toBeUndefined();
+    expect(confirmed.queuedUserTexts).toEqual(["second"]);
+  });
+
+  it("requires explicit resolution and restores FIFO order without sending", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const failed = reduce(sending, { type: "SEND_FAIL", detail: "unconfirmed" }, settings).state;
+    expect(reduce(failed, { type: "USER_RESUME" }, settings).state).toBe(failed);
+    const result = reduce(failed, { type: "USER_RESOLVE_QUEUE", delivered: false }, settings);
+    expect(result.state.queuedUserTexts).toEqual(["first", "second"]);
+    expect(result.state.pendingQueuedUserText).toBeUndefined();
+    expect(result.state.status).toBe("paused");
+    expect(result.effects).toEqual([]);
+  });
+
+  it("allows explicit acknowledgment without sending or dropping later messages", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const event = { type: "USER_RESOLVE_QUEUE" as const, delivered: true };
+    expect(reduce(sending, event, settings).state).toBe(sending);
+    const paused = reduce(sending, { type: "USER_PAUSE" }, settings).state;
+    const result = reduce(paused, event, settings);
+    expect(result.state.queuedUserTexts).toEqual(["second"]);
+    expect(result.state.pendingQueuedUserText).toBeUndefined();
+    expect(result.effects).toEqual([]);
+  });
+
+  it("blocks a missing-marker nudge while a queue reservation remains", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const result = reduce(sending, { type: "REPLY_COMPLETE", marker: null, text: "" }, settings);
+    expect(result.state.status).toBe("error");
+    expect(result.state.pendingQueuedUserText).toBe("first");
+    expect(result.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
+  });
+});
+
+describe("deferred queued reply recovery", () => {
+  it("consumes a deferred reply only after positive delivery evidence", () => {
+    const sending = drive(reserved(), [
+      { type: "INSERT_OK" },
+      { type: "REPLY_EXPECTED", baselineUserKey: "turn:previous" },
+    ]).state;
+    const deferred = reduce(
+      sending,
+      { type: "REPLY_COMPLETE", marker: marker("CONTINUE"), text: "", assistantKey: "turn:new" },
+      settings,
+    ).state;
+    expect(deferred.status).toBe("error");
+    expect(deferred.lastProcessedAssistantKey).toBeUndefined();
+    const confirmed = reduce(deferred, { type: "QUEUE_DELIVERY_CONFIRMED" }, settings);
+    expect(confirmed.state.pendingQueueReply).toBeUndefined();
+    expect(confirmed.state.pendingQueuedUserText).toBeUndefined();
+    expect(confirmed.state.lastProcessedAssistantKey).toBe("turn:new");
+    expect(confirmed.state.status).toBe("cooldown");
+    expect(confirmed.effects).toContainEqual({ do: "startCooldown", ms: 1000 });
+  });
+
+  it("preserves an explicit pause when delivery evidence arrives late", () => {
+    const sending = drive(reserved(), [
+      { type: "INSERT_OK" },
+      { type: "REPLY_EXPECTED", baselineUserKey: "turn:previous" },
+    ]).state;
+    const deferred = reduce(
+      sending,
+      { type: "REPLY_COMPLETE", marker: marker("CONTINUE"), text: "" },
+      settings,
+    ).state;
+    const paused = reduce(deferred, { type: "USER_PAUSE" }, settings).state;
+    const result = reduce(paused, { type: "QUEUE_DELIVERY_CONFIRMED" }, settings);
+    expect(result.state.status).toBe("paused");
+    expect(result.state.pendingQueuedUserText).toBeUndefined();
+    expect(result.effects).toEqual([]);
+  });
+
+  it("preserves a deferred Testing marker through explicit acknowledgment and resume", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const deferred = reduce(
+      sending,
+      { type: "REPLY_COMPLETE", marker: marker("TESTING"), text: "" },
+      settings,
+    ).state;
+    const acknowledged = reduce(
+      deferred,
+      { type: "USER_RESOLVE_QUEUE", delivered: true },
+      settings,
+    ).state;
+    expect(acknowledged.status).toBe("paused");
+    expect(acknowledged.pendingQueueReply?.marker?.status).toBe("TESTING");
+    const resumed = reduce(acknowledged, { type: "USER_RESUME" }, settings);
+    expect(resumed.state.phase).toBe("testing");
+    expect(resumed.state.status).toBe("awaiting_user");
+    expect(resumed.state.pendingQueueReply).toBeUndefined();
+    expect(resumed.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
+  });
+
+  it("processes a deferred reply when native Send confirmation arrives late", () => {
+    const sending = drive(reserved(), [{ type: "INSERT_OK" }]).state;
+    const deferred = reduce(
+      sending,
+      { type: "REPLY_COMPLETE", marker: marker("NEEDS_INPUT"), text: "" },
+      settings,
+    ).state;
+    const confirmed = reduce(deferred, { type: "SEND_OK" }, settings);
+    expect(confirmed.state.status).toBe("awaiting_user");
+    expect(confirmed.state.pendingQueueReply).toBeUndefined();
+    expect(confirmed.state.pendingQueuedUserText).toBeUndefined();
+  });
+
+  it("does not dispatch another message while delivery is uncertain", () => {
+    const state = { ...reserved(), status: "cooldown" as const };
+    const result = reduce(state, { type: "COOLDOWN_ELAPSED" }, settings);
+    expect(result.state.status).toBe("error");
+    expect(result.state.pendingQueuedUserText).toBe("first");
+    expect(result.effects.some((effect) => effect.do === "insertAndSend")).toBe(false);
   });
 });

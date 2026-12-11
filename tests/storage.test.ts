@@ -224,6 +224,29 @@ describe("run state", () => {
 });
 
 describe("tab lock", () => {
+  it("grants exactly one of two simultaneous acquisitions", async () => {
+    const results = await Promise.all([
+      storage.acquireTabLock("c1", "tab-a"),
+      storage.acquireTabLock("c1", "tab-b"),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const winner = results[0] ? "tab-a" : "tab-b";
+    expect(await storage.heartbeatTabLock("c1", winner)).toBe(true);
+  });
+
+  it("rejects an old heartbeat and release racing with stale lock takeover", async () => {
+    await storage.acquireTabLock("c1", "tab-a");
+    stores.local["cfpt:lock:c1"] = { nonce: "tab-a", at: Date.now() - 60_000 };
+    const [acquired, heartbeat] = await Promise.all([
+      storage.acquireTabLock("c1", "tab-b"),
+      storage.heartbeatTabLock("c1", "tab-a"),
+      storage.releaseTabLock("c1", "tab-a"),
+    ]);
+    expect(acquired).toBe(true);
+    expect(heartbeat).toBe(false);
+    expect(await storage.heartbeatTabLock("c1", "tab-b")).toBe(true);
+  });
+
   it("grants the lock to the first tab and refuses a live second tab", async () => {
     expect(await storage.acquireTabLock("c1", "tab-a")).toBe(true);
     expect(await storage.acquireTabLock("c1", "tab-b")).toBe(false);
@@ -275,6 +298,20 @@ describe("tab lock", () => {
   });
 });
 
+describe("owned snapshots", () => {
+  it("rejects stale writes after takeover and preserves the new owner's state", async () => {
+    const initial = newRunState("c1", 1);
+    await storage.acquireTabLock("c1", "tab-a");
+    expect(await storage.saveOwnedRun(initial, "tab-a")).toBe(true);
+    stores.local["cfpt:lock:c1"] = { nonce: "tab-a", at: Date.now() - 60_000 };
+    await storage.acquireTabLock("c1", "tab-b");
+    const latest = { ...initial, idea: "new owner" };
+    expect(await storage.saveOwnedRun(latest, "tab-b")).toBe(true);
+    expect(await storage.saveOwnedRun(initial, "tab-a")).toBe(false);
+    expect(await storage.loadRun("c1")).toEqual(latest);
+  });
+});
+
 describe("conversation ownership", () => {
   it("moves the run, repository lock, and driver lock to the permanent id", async () => {
     const state = { ...newRunState("pending:abc", 1), repo: "owner/project" };
@@ -291,6 +328,39 @@ describe("conversation ownership", () => {
     expect(await storage.acquireTabLock("real-id", "tab-b")).toBe(false);
   });
 
+  it("rejects late source writes after adoption without recreating the pending run", async () => {
+    const state = newRunState("pending:abc", 1);
+    await storage.acquireTabLock("pending:abc", "tab-a");
+    await storage.saveOwnedRun(state, "tab-a");
+    const migrated = await storage.adoptConversationOwnership(state, "real-id", "tab-a");
+    expect(migrated).not.toBeNull();
+    expect(await storage.saveOwnedRun(state, "tab-a")).toBe(false);
+    expect(await storage.loadRun("pending:abc")).toBeNull();
+    expect(await storage.loadRun("real-id")).toEqual(migrated);
+  });
+
+  it("rejects adoption by a former source owner", async () => {
+    const state = newRunState("pending:abc", 1);
+    await storage.acquireTabLock("pending:abc", "tab-a");
+    await storage.saveOwnedRun(state, "tab-a");
+    stores.local["cfpt:lock:pending:abc"] = { nonce: "tab-a", at: Date.now() - 60_000 };
+    await storage.acquireTabLock("pending:abc", "tab-b");
+    expect(await storage.adoptConversationOwnership(state, "real-id", "tab-a")).toBeNull();
+    expect(await storage.loadRun("pending:abc")).toEqual(state);
+    expect(await storage.loadRun("real-id")).toBeNull();
+  });
+
+  it("preserves an existing destination checkpoint even without a live lock", async () => {
+    const state = newRunState("pending:abc", 1);
+    const existing = { ...newRunState("real-id", 2), idea: "existing" };
+    await storage.acquireTabLock("pending:abc", "tab-a");
+    await storage.saveOwnedRun(state, "tab-a");
+    await storage.saveRun(existing);
+    expect(await storage.adoptConversationOwnership(state, "real-id", "tab-a")).toBeNull();
+    expect(await storage.loadRun("real-id")).toEqual(existing);
+    expect(await storage.loadRun("pending:abc")).toEqual(state);
+  });
+
   it("does not migrate when another tab owns the permanent id", async () => {
     const state = newRunState("pending:abc", 1);
     await storage.saveRun(state);
@@ -304,5 +374,32 @@ describe("conversation ownership", () => {
     expect(await storage.loadRun("real-id")).toBeNull();
     expect(await storage.acquireTabLock("pending:abc", "tab-c")).toBe(false);
     expect(await storage.acquireTabLock("real-id", "tab-c")).toBe(false);
+  });
+});
+
+describe("owned rollover checkpoints", () => {
+  it("creates a successor without removing the source or locking out the new document", async () => {
+    const source = newRunState("source", 1);
+    const next = { ...source, conversationId: "pending:next", handoffPending: true };
+    await storage.acquireTabLock("source", "tab-a");
+    await storage.saveOwnedRun(source, "tab-a");
+    expect(await storage.saveOwnedHandoff("source", next, "tab-a")).toBe(true);
+    expect(await storage.loadRun("source")).toEqual(source);
+    expect(await storage.loadRun("pending:next")).toEqual(next);
+    expect(await storage.acquireTabLock("pending:next", "new-document")).toBe(true);
+  });
+
+  it("refuses a stale source owner and preserves existing successor data", async () => {
+    const source = newRunState("source", 1);
+    const next = { ...source, conversationId: "pending:next", handoffPending: true };
+    await storage.acquireTabLock("source", "tab-a");
+    stores.local["cfpt:lock:source"] = { nonce: "tab-a", at: Date.now() - 60_000 };
+    await storage.acquireTabLock("source", "tab-b");
+    expect(await storage.saveOwnedHandoff("source", next, "tab-a")).toBe(false);
+    expect(await storage.loadRun("pending:next")).toBeNull();
+    await storage.saveRun(next);
+    const changed = { ...next, idea: "overwrite attempt" };
+    expect(await storage.saveOwnedHandoff("source", changed, "tab-b")).toBe(false);
+    expect(await storage.loadRun("pending:next")).toEqual(next);
   });
 });

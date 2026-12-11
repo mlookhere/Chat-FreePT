@@ -14,20 +14,23 @@ export type MachineEvent =
   | { type: "USER_UPDATE_DRAFT"; idea: string; repoName: string }
   | { type: "USER_START_DEVELOPMENT" }
   | { type: "USER_PAUSE" }
-  | { type: "USER_RESUME"; lastUserText?: string }
+  | { type: "USER_RESUME"; lastUserText?: string; resumeMode?: "continue" | "wait" }
   | { type: "USER_STOP" }
   | { type: "USER_NEW_PROJECT" }
   | { type: "USER_REPLY"; text: string }
   | { type: "USER_SET_AUTO_CONTINUE"; enabled: boolean }
-  | { type: "USER_QUEUE_NEXT"; text: string }
+  | { type: "USER_QUEUE_NEXT"; text: string; nativeDraft?: boolean }
+  | { type: "USER_QUEUE_DRAFT_CLEARED"; text: string }
   | { type: "USER_REMOVE_QUEUE"; index: number }
   | { type: "USER_MOVE_QUEUE"; index: number; direction: -1 | 1 }
   | { type: "USER_CLEAR_QUEUE" }
-  | { type: "INSERT_OK" }
-  | { type: "INSERT_FAIL"; detail: string }
+  | { type: "USER_RESOLVE_QUEUE"; delivered: boolean }
+  | { type: "INSERT_OK"; baselineAssistantKey?: string; baselineUserKey?: string }
+  | { type: "INSERT_FAIL"; detail: string; retryInitialPlan?: boolean }
   | { type: "SEND_OK" }
   | { type: "SEND_FAIL"; detail: string }
-  | { type: "REPLY_EXPECTED"; baselineAssistantKey?: string }
+  | { type: "REPLY_EXPECTED"; baselineAssistantKey?: string; baselineUserKey?: string }
+  | { type: "QUEUE_DELIVERY_CONFIRMED" }
   | { type: "STREAM_STARTED" }
   | {
       type: "REPLY_COMPLETE";
@@ -37,10 +40,13 @@ export type MachineEvent =
     }
   | { type: "STREAM_STUCK" }
   | { type: "STREAM_INTERRUPTED"; reason?: string }
-  | { type: "PERMISSION_CONTINUED" }
+  | { type: "PERMISSION_REQUIRED" }
   | { type: "COOLDOWN_ELAPSED" }
   | { type: "RECOVERY_CONTINUE" }
+  | { type: "RECOVER_UNSUBMITTED_QUEUE" }
+  | { type: "RESUME_RECHECK_FAILED" }
   | { type: "HANDOFF_READY" }
+  | { type: "RESTORE_CHECKPOINT"; marker: Marker; assistantKey: string }
   | { type: "PAGE_SIGNAL"; signal: PageSignal };
 
 export type PromptKind =
@@ -88,9 +94,11 @@ type UserEvent = Extract<
       | "USER_REPLY"
       | "USER_SET_AUTO_CONTINUE"
       | "USER_QUEUE_NEXT"
+      | "USER_QUEUE_DRAFT_CLEARED"
       | "USER_REMOVE_QUEUE"
       | "USER_MOVE_QUEUE"
-      | "USER_CLEAR_QUEUE";
+      | "USER_CLEAR_QUEUE"
+      | "USER_RESOLVE_QUEUE";
   }
 >;
 type StartEvent = Extract<UserEvent, { type: "USER_START" }>;
@@ -100,7 +108,15 @@ type RemoveQueueEvent = Extract<UserEvent, { type: "USER_REMOVE_QUEUE" }>;
 type MoveQueueEvent = Extract<UserEvent, { type: "USER_MOVE_QUEUE" }>;
 type SendEvent = Extract<
   MachineEvent,
-  { type: "INSERT_OK" | "INSERT_FAIL" | "SEND_OK" | "SEND_FAIL" | "REPLY_EXPECTED" }
+  {
+    type:
+      | "INSERT_OK"
+      | "INSERT_FAIL"
+      | "SEND_OK"
+      | "SEND_FAIL"
+      | "REPLY_EXPECTED"
+      | "QUEUE_DELIVERY_CONFIRMED";
+  }
 >;
 type StreamEvent = Extract<
   MachineEvent,
@@ -110,12 +126,21 @@ type StreamEvent = Extract<
       | "REPLY_COMPLETE"
       | "STREAM_STUCK"
       | "STREAM_INTERRUPTED"
-      | "PERMISSION_CONTINUED";
+      | "PERMISSION_REQUIRED";
   }
 >;
 type SystemEvent = Extract<
   MachineEvent,
-  { type: "COOLDOWN_ELAPSED" | "RECOVERY_CONTINUE" | "HANDOFF_READY" | "PAGE_SIGNAL" }
+  {
+    type:
+      | "COOLDOWN_ELAPSED"
+      | "RECOVERY_CONTINUE"
+      | "RECOVER_UNSUBMITTED_QUEUE"
+      | "RESUME_RECHECK_FAILED"
+      | "HANDOFF_READY"
+      | "PAGE_SIGNAL"
+      | "RESTORE_CHECKPOINT";
+  }
 >;
 
 const MAX_LOG = 200;
@@ -131,9 +156,11 @@ const USER_EVENTS = new Set<MachineEvent["type"]>([
   "USER_REPLY",
   "USER_SET_AUTO_CONTINUE",
   "USER_QUEUE_NEXT",
+  "USER_QUEUE_DRAFT_CLEARED",
   "USER_REMOVE_QUEUE",
   "USER_MOVE_QUEUE",
   "USER_CLEAR_QUEUE",
+  "USER_RESOLVE_QUEUE",
 ]);
 const SEND_EVENTS = new Set<MachineEvent["type"]>([
   "INSERT_OK",
@@ -141,13 +168,14 @@ const SEND_EVENTS = new Set<MachineEvent["type"]>([
   "SEND_OK",
   "SEND_FAIL",
   "REPLY_EXPECTED",
+  "QUEUE_DELIVERY_CONFIRMED",
 ]);
 const STREAM_EVENTS = new Set<MachineEvent["type"]>([
   "STREAM_STARTED",
   "REPLY_COMPLETE",
   "STREAM_STUCK",
   "STREAM_INTERRUPTED",
-  "PERMISSION_CONTINUED",
+  "PERMISSION_REQUIRED",
 ]);
 
 export function newRunState(conversationId: string, now: number): RunState {
@@ -192,9 +220,13 @@ export function prepareConversationHandoff(
       { at: now, kind: "info" as const, text: "Conversation full — continuing in a new chat" },
     ].slice(-MAX_LOG),
   };
+  delete next.initialPlanPending;
   delete next.handoffStarted;
   delete next.cooldownUntil;
   delete next.replyBaselineAssistantKey;
+  delete next.pendingQueueBaselineUserKey;
+  delete next.pendingQueueReply;
+  delete next.queuedDraftText;
   delete next.lastProcessedAssistantKey;
   delete next.pauseReason;
   delete next.errorCode;
@@ -293,7 +325,7 @@ function reduceUserEvent(ctx: ReduceContext, event: UserEvent): boolean {
     case "USER_PAUSE":
       return pauseRun(ctx);
     case "USER_RESUME":
-      return resumeRun(ctx, event.lastUserText);
+      return resumeRun(ctx, event);
     case "USER_STOP":
       return stopRun(ctx);
     case "USER_NEW_PROJECT":
@@ -302,14 +334,28 @@ function reduceUserEvent(ctx: ReduceContext, event: UserEvent): boolean {
       return sendUserReply(ctx, event);
     case "USER_SET_AUTO_CONTINUE":
       return setAutoContinue(ctx, event.enabled);
+    default:
+      return reduceQueueEvent(ctx, event);
+  }
+}
+
+function reduceQueueEvent(
+  ctx: ReduceContext,
+  event: Extract<UserEvent, { type: `USER_${string}QUEUE${string}` }>,
+): boolean {
+  switch (event.type) {
     case "USER_QUEUE_NEXT":
       return queueNextMessage(ctx, event);
+    case "USER_QUEUE_DRAFT_CLEARED":
+      return acknowledgeDraftClear(ctx.state, event.text);
     case "USER_REMOVE_QUEUE":
       return removeQueuedMessage(ctx, event);
     case "USER_MOVE_QUEUE":
       return moveQueuedMessage(ctx, event);
     case "USER_CLEAR_QUEUE":
       return clearQueuedMessages(ctx);
+    case "USER_RESOLVE_QUEUE":
+      return resolvePendingQueue(ctx, event.delivered);
   }
 }
 
@@ -358,6 +404,7 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   state.phase = "planning";
   state.status = "inserting";
   state.idea = event.idea;
+  state.initialPlanPending = true;
   state.lastUserText = event.idea.trim();
   state.autoSends = 0;
   state.nudges = 0;
@@ -365,6 +412,8 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   state.startedAt = ctx.now;
   delete state.queuedUserText;
   delete state.queuedUserTexts;
+  delete state.queuedDraftText;
+  clearPendingQueue(state);
   delete state.lastLifecycleSignal;
   delete state.errorCode;
   delete state.pauseReason;
@@ -390,26 +439,51 @@ function startDevelopment(ctx: ReduceContext): boolean {
 }
 
 function pauseRun(ctx: ReduceContext): boolean {
-  if (ctx.state.status === "paused") return false;
-  ctx.state.status = "paused";
-  ctx.state.pauseReason = "Paused by you";
+  const state = ctx.state;
+  const interrupted = state.lastLifecycleSignal === "generation-interrupted";
+  if (state.status === "paused" && !interrupted) return false;
+  if (state.status === "inserting") restorePendingQueue(state);
+  if (interrupted) delete state.lastLifecycleSignal;
+  state.status = "paused";
+  state.pauseReason = "Paused by you";
   note(ctx, "info", "Paused");
   ctx.effects.push({ do: "badge", text: "II" });
   return true;
 }
 
-function resumeRun(ctx: ReduceContext, lastUserText?: string): boolean {
+function resumeRun(
+  ctx: ReduceContext,
+  event: Extract<UserEvent, { type: "USER_RESUME" }>,
+): boolean {
   const state = ctx.state;
-  if (state.status !== "paused" && state.status !== "error" && state.status !== "awaiting_user") {
-    return false;
+  if (!canResumeRun(state)) return false;
+  if (resumeDeferredReply(ctx)) return true;
+  if (state.initialPlanPending) return resumeInitialPlan(ctx, event.resumeMode);
+  if (event.resumeMode === "wait" && state.status === "awaiting_user") {
+    state.pauseReason = "No new reply detected. Send your answer in chat, then resume.";
+    note(ctx, "info", state.pauseReason);
+    return true;
   }
-  const text = lastUserText?.trim();
+  const text = event.lastUserText?.trim();
   if (text) state.lastUserText = text;
   if (state.phase === "testing") state.phase = "developing";
   delete state.pauseReason;
   delete state.errorCode;
 
-  if (state.lastLifecycleSignal === "generation-interrupted" && isContinuablePhase(state)) {
+  if (event.resumeMode === "continue" && isContinuablePhase(state)) {
+    state.lastLifecycleSignal = "checkpoint-resumed";
+    note(ctx, "info", "Resumed from the completed checkpoint");
+    handleContinue(ctx);
+    return true;
+  }
+
+  if (isRestoredCheckpoint(state) && isContinuablePhase(state)) {
+    state.lastLifecycleSignal = "checkpoint-resumed";
+    handleContinue(ctx);
+    return true;
+  }
+
+  if (isNativeInterruption(state) && isContinuablePhase(state)) {
     state.lastLifecycleSignal = "interruption-resumed";
     note(ctx, "info", "Resumed — continuing after interruption");
     handleContinue(ctx);
@@ -420,6 +494,45 @@ function resumeRun(ctx: ReduceContext, lastUserText?: string): boolean {
   note(ctx, "info", "Resumed — re-checking conversation state");
   ctx.effects.push({ do: "reconcile" }, { do: "badge", text: "RUN" });
   return true;
+}
+
+function resumeInitialPlan(
+  ctx: ReduceContext,
+  mode: Extract<UserEvent, { type: "USER_RESUME" }>["resumeMode"],
+): boolean {
+  const state = ctx.state;
+  if (mode === "wait" || state.phase !== "planning") return false;
+  state.status = "inserting";
+  state.lastUserText = state.idea.trim();
+  delete state.pauseReason;
+  delete state.errorCode;
+  note(ctx, "info", "Retrying the saved initial planning prompt");
+  ctx.effects.push({ do: "insertAndSend", kind: "plan" }, { do: "badge", text: "RUN" });
+  return true;
+}
+
+function canResumeRun(state: RunState): boolean {
+  return (
+    !state.pendingQueuedUserText &&
+    (state.status === "paused" || state.status === "error" || state.status === "awaiting_user")
+  );
+}
+
+function resumeDeferredReply(ctx: ReduceContext): boolean {
+  const reply = ctx.state.pendingQueueReply;
+  if (!reply) return false;
+  delete ctx.state.pendingQueueReply;
+  delete ctx.state.pauseReason;
+  delete ctx.state.errorCode;
+  ctx.state.status = "streaming";
+  return completeReply(ctx, { type: "REPLY_COMPLETE", ...reply });
+}
+
+function isRestoredCheckpoint(state: RunState): boolean {
+  return (
+    state.lastLifecycleSignal === "checkpoint-restored" ||
+    state.lastLifecycleSignal === "queue-delivery-resolved"
+  );
 }
 
 function resetRun(ctx: ReduceContext, logText: string): void {
@@ -449,6 +562,7 @@ function newProject(ctx: ReduceContext): boolean {
 
 function sendUserReply(ctx: ReduceContext, event: UserReplyEvent): boolean {
   const state = ctx.state;
+  if (state.pendingQueuedUserText) return false;
   if (state.status !== "awaiting_user" && state.status !== "paused" && state.status !== "error") {
     return false;
   }
@@ -456,6 +570,7 @@ function sendUserReply(ctx: ReduceContext, event: UserReplyEvent): boolean {
   state.status = "inserting";
   state.nudges = 0;
   state.lastUserText = event.text.trim();
+  delete state.initialPlanPending;
   delete state.pauseReason;
   delete state.errorCode;
   note(ctx, "send", "Sending your reply");
@@ -484,6 +599,9 @@ function setAutoContinue(ctx: ReduceContext, _enabled: boolean): boolean {
 function queueNextMessage(ctx: ReduceContext, event: QueueEvent): boolean {
   const text = event.text.trim();
   if (!text || !isContinuablePhase(ctx.state)) return false;
+  // A repeated native draft transfer must persist the same receipt, not append again.
+  if (event.nativeDraft && ctx.state.queuedDraftText === text) return true;
+  if (event.nativeDraft) ctx.state.queuedDraftText = text;
   setQueuedMessages(ctx.state, [...queuedMessages(ctx.state), text]);
   note(ctx, "info", "Queued user message");
 
@@ -494,12 +612,19 @@ function queueNextMessage(ctx: ReduceContext, event: QueueEvent): boolean {
   return true;
 }
 
+function acknowledgeDraftClear(state: RunState, text: string): boolean {
+  if (!state.queuedDraftText || state.queuedDraftText !== text.trim()) return false;
+  delete state.queuedDraftText;
+  return true;
+}
+
 function removeQueuedMessage(ctx: ReduceContext, event: RemoveQueueEvent): boolean {
   const queue = queuedMessages(ctx.state);
   if (!Number.isInteger(event.index) || event.index < 0 || event.index >= queue.length) {
     return false;
   }
-  queue.splice(event.index, 1);
+  const [removed] = queue.splice(event.index, 1);
+  if (removed && !queue.includes(removed)) acknowledgeDraftClear(ctx.state, removed);
   setQueuedMessages(ctx.state, queue);
   note(ctx, "info", "Removed queued user message");
   return true;
@@ -527,8 +652,74 @@ function moveQueuedMessage(ctx: ReduceContext, event: MoveQueueEvent): boolean {
 
 function clearQueuedMessages(ctx: ReduceContext): boolean {
   if (queuedMessages(ctx.state).length === 0) return false;
+  const receipt = ctx.state.queuedDraftText;
+  if (receipt && queuedMessages(ctx.state).includes(receipt)) {
+    acknowledgeDraftClear(ctx.state, receipt);
+  }
   setQueuedMessages(ctx.state, []);
   note(ctx, "info", "Cleared queued user messages");
+  return true;
+}
+
+function restorePendingQueue(state: RunState): void {
+  if (!state.pendingQueuedUserText) return;
+  setQueuedMessages(state, [state.pendingQueuedUserText, ...queuedMessages(state)]);
+  clearPendingQueue(state);
+}
+
+function clearPendingQueue(state: RunState): void {
+  acknowledgeQueue(state);
+  delete state.pendingQueueReply;
+}
+
+export function canResolvePendingQueue(state: RunState): boolean {
+  return Boolean(
+    state.pendingQueuedUserText && (state.status === "paused" || state.status === "error"),
+  );
+}
+
+function resolvePendingQueue(ctx: ReduceContext, delivered: boolean): boolean {
+  if (!canResolvePendingQueue(ctx.state)) return false;
+  if (delivered) acknowledgeQueue(ctx.state);
+  else restorePendingQueue(ctx.state);
+  ctx.state.status = "paused";
+  ctx.state.lastLifecycleSignal = "queue-delivery-resolved";
+  ctx.state.pauseReason = "Queue delivery resolved. Resume when ready.";
+  delete ctx.state.errorCode;
+  note(ctx, "info", delivered ? "Delivery confirmed by you" : "Message returned to queue by you");
+  return true;
+}
+
+function acknowledgeQueue(state: RunState): void {
+  delete state.pendingQueuedUserText;
+  delete state.pendingQueueBaselineUserKey;
+}
+
+function acceptQueueDelivery(ctx: ReduceContext): void {
+  const state = ctx.state;
+  acknowledgeQueue(state);
+  if (state.status === "error" && state.errorCode === "send-failed") {
+    if (resumeDeferredReply(ctx)) return;
+    delete state.pauseReason;
+    delete state.errorCode;
+    state.status = "streaming";
+    ctx.effects.push({ do: "reconcile" });
+  }
+}
+
+function confirmSend(ctx: ReduceContext): boolean {
+  const state = ctx.state;
+  if (state.status !== "sending" && !state.pendingQueuedUserText) return false;
+  acceptQueueDelivery(ctx);
+  if (state.status === "sending") state.status = "streaming";
+  return true;
+}
+
+function confirmQueueDelivery(ctx: ReduceContext): boolean {
+  const state = ctx.state;
+  if (!state.pendingQueuedUserText || !state.pendingQueueBaselineUserKey) return false;
+  note(ctx, "info", "Queued message delivery verified in chat");
+  acceptQueueDelivery(ctx);
   return true;
 }
 
@@ -537,25 +728,39 @@ function reduceSendEvent(ctx: ReduceContext, event: SendEvent): boolean {
     case "INSERT_OK":
       if (ctx.state.status !== "inserting") return false;
       ctx.state.status = "sending";
+      delete ctx.state.initialPlanPending;
+      recordReplyBaseline(ctx.state, event);
       return true;
     case "INSERT_FAIL":
+      if (event.retryInitialPlan) ctx.state.initialPlanPending = true;
+      restorePendingQueue(ctx.state);
       fail(ctx, "composer-insert-failed", `Could not write into the composer: ${event.detail}`);
       return true;
     case "SEND_OK":
-      if (ctx.state.status !== "sending") return false;
-      ctx.state.status = "streaming";
-      return true;
+      return confirmSend(ctx);
+    case "QUEUE_DELIVERY_CONFIRMED":
+      return confirmQueueDelivery(ctx);
     case "SEND_FAIL":
       fail(ctx, "send-failed", `Could not send the message: ${event.detail}`);
       return true;
     case "REPLY_EXPECTED":
       if (ctx.state.status !== "sending") return false;
-      if (event.baselineAssistantKey) {
-        ctx.state.replyBaselineAssistantKey = event.baselineAssistantKey;
-      } else {
-        delete ctx.state.replyBaselineAssistantKey;
-      }
+      recordReplyBaseline(ctx.state, event);
       return true;
+  }
+}
+
+function recordReplyBaseline(
+  state: RunState,
+  event: { baselineAssistantKey?: string; baselineUserKey?: string },
+): void {
+  if (state.pendingQueuedUserText && event.baselineUserKey) {
+    state.pendingQueueBaselineUserKey = event.baselineUserKey;
+  }
+  if (event.baselineAssistantKey) {
+    state.replyBaselineAssistantKey = event.baselineAssistantKey;
+  } else {
+    delete state.replyBaselineAssistantKey;
   }
 }
 
@@ -567,8 +772,8 @@ function reduceStreamEvent(ctx: ReduceContext, event: StreamEvent): boolean {
       return completeReply(ctx, event);
     case "STREAM_INTERRUPTED":
       return interruptStream(ctx, event.reason);
-    case "PERMISSION_CONTINUED":
-      return continuePermission(ctx);
+    case "PERMISSION_REQUIRED":
+      return requirePermission(ctx);
     case "STREAM_STUCK":
       ctx.state.lastLifecycleSignal = "stream-stuck";
       fail(
@@ -580,14 +785,20 @@ function reduceStreamEvent(ctx: ReduceContext, event: StreamEvent): boolean {
   }
 }
 
+function isNativeInterruption(state: RunState): boolean {
+  return (
+    state.lastLifecycleSignal === "generation-interrupted" ||
+    state.lastLifecycleSignal === "permission-required"
+  );
+}
+
 function startStream(ctx: ReduceContext): boolean {
   if (ctx.state.status === "idle") return false;
-  if (ctx.state.status === "paused" && ctx.state.lastLifecycleSignal !== "generation-interrupted") {
-    return false;
-  }
+  if (ctx.state.status === "paused" && !isNativeInterruption(ctx.state)) return false;
   if (ctx.state.phase === "testing") ctx.state.phase = "developing";
   ctx.state.status = "streaming";
   ctx.state.lastLifecycleSignal = "generation-start";
+  delete ctx.state.initialPlanPending;
   delete ctx.state.pauseReason;
   delete ctx.state.errorCode;
   return true;
@@ -599,9 +810,19 @@ function completeReply(
 ): boolean {
   if (!canConsumeReply(ctx.state, event.marker)) return false;
   if (isDuplicateReply(ctx.state, event.assistantKey)) return false;
+  if (ctx.state.pendingQueuedUserText) {
+    ctx.state.pendingQueueReply = {
+      marker: event.marker,
+      text: event.text,
+      ...(event.assistantKey ? { assistantKey: event.assistantKey } : {}),
+    };
+    fail(ctx, "send-failed", "Queued message delivery is unconfirmed; review the message queue.");
+    return true;
+  }
 
   if (event.assistantKey) ctx.state.lastProcessedAssistantKey = event.assistantKey;
   delete ctx.state.replyBaselineAssistantKey;
+  delete ctx.state.initialPlanPending;
   ctx.state.lastLifecycleSignal = "generation-complete";
   ctx.state.repliesSinceContract += 1;
   handleReply(ctx, event.marker, event.text);
@@ -626,24 +847,21 @@ function isDuplicateReply(state: RunState, assistantKey: string | undefined): bo
   );
 }
 
-function continuePermission(ctx: ReduceContext): boolean {
+function requirePermission(ctx: ReduceContext): boolean {
   const state = ctx.state;
-  if (state.phase !== "planning" && state.phase !== "developing" && state.phase !== "plan_ready") {
+  if (!isActive(state) && !(state.status === "paused" && isNativeInterruption(state))) {
     return false;
   }
-  if (
-    state.status !== "sending" &&
-    state.status !== "streaming" &&
-    !(state.status === "paused" && state.lastLifecycleSignal === "generation-interrupted")
-  ) {
-    return false;
-  }
-  state.status = "streaming";
-  state.lastLifecycleSignal = "permission-continued";
-  delete state.pauseReason;
-  delete state.errorCode;
-  note(ctx, "info", "GitHub permission continued automatically");
-  ctx.effects.push({ do: "reconcile" }, { do: "badge", text: "RUN" });
+  if (state.lastLifecycleSignal === "permission-required") return false;
+  if (state.status === "inserting") restorePendingQueue(state);
+  state.status = "paused";
+  state.lastLifecycleSignal = "permission-required";
+  state.pauseReason = "GitHub permission requires your approval in ChatGPT.";
+  note(ctx, "info", state.pauseReason);
+  ctx.effects.push(
+    { do: "badge", text: "?" },
+    { do: "notify", title: "Chat FreePT paused", message: state.pauseReason },
+  );
   return true;
 }
 
@@ -669,10 +887,79 @@ function reduceSystemEvent(ctx: ReduceContext, event: SystemEvent): boolean {
       return finishCooldown(ctx);
     case "RECOVERY_CONTINUE":
       return recoverInterruptedRun(ctx);
+    case "RECOVER_UNSUBMITTED_QUEUE":
+      return recoverUnsubmittedQueue(ctx);
+    case "RESUME_RECHECK_FAILED":
+      return restoreWaitingCheckpoint(ctx);
     case "HANDOFF_READY":
       return startConversationHandoff(ctx);
+    case "RESTORE_CHECKPOINT":
+      return restoreCheckpoint(ctx, event.marker, event.assistantKey);
     case "PAGE_SIGNAL":
       return handleSystemPageSignal(ctx, event.signal);
+  }
+}
+
+function restoreWaitingCheckpoint(ctx: ReduceContext): boolean {
+  const state = ctx.state;
+  if (state.status !== "streaming" || state.lastLifecycleSignal !== "generation-complete") {
+    return false;
+  }
+  if (state.lastMarker?.status !== "NEEDS_INPUT" && state.lastMarker?.status !== "TESTING") {
+    return false;
+  }
+  if (state.lastMarker.status === "TESTING") state.phase = "testing";
+  state.status = "awaiting_user";
+  state.pauseReason = "No new reply detected. Reply in chat or resume from the checkpoint.";
+  note(ctx, "info", state.pauseReason);
+  ctx.effects.push({ do: "badge", text: "?" });
+  return true;
+}
+
+const RESTORABLE_PHASES = new Set<string>(["planning", "developing", "testing", "complete"]);
+
+function restoreCheckpoint(ctx: ReduceContext, marker: Marker, key: string): boolean {
+  const state = ctx.state;
+  if (state.status !== "idle" || state.repo || state.idea || state.repoName) return false;
+  const repo = normalizeRepositoryInput(marker.repo ?? "");
+  const phase = marker.phase?.toLowerCase().replaceAll(" ", "_");
+  if (!repo || marker.version !== 1 || !marker.item || !marker.note) return false;
+  if (!phase || !RESTORABLE_PHASES.has(phase)) return false;
+
+  state.repo = repo;
+  state.repoName = repo;
+  state.repoMode = "existing";
+  state.phase = phase as RunState["phase"];
+  state.lastMarker = marker;
+  state.lastProcessedAssistantKey = key;
+  state.lastLifecycleSignal = "checkpoint-restored";
+  state.status = "paused";
+  state.pauseReason = "Existing project detected. Resume to continue from its checkpoint.";
+  restoreTerminalCheckpoint(state, marker);
+  note(ctx, "marker", marker.raw);
+  return true;
+}
+
+function restoreTerminalCheckpoint(state: RunState, marker: Marker): void {
+  switch (marker.status) {
+    case "TESTING":
+      state.phase = "testing";
+      state.status = "awaiting_user";
+      state.pauseReason = marker.note ?? "Ready for testing";
+      break;
+    case "NEEDS_INPUT":
+    case "ERROR":
+      state.status = "awaiting_user";
+      state.pauseReason = marker.note ?? "Waiting for input";
+      break;
+    case "COMPLETE":
+      state.phase = "complete";
+      state.status = "complete";
+      delete state.pauseReason;
+      break;
+    case "PLAN_READY":
+      state.phase = "developing";
+      break;
   }
 }
 
@@ -695,6 +982,7 @@ function startConversationHandoff(ctx: ReduceContext): boolean {
   const state = ctx.state;
   if (!state.handoffPending || !state.repo || !isContinuablePhase(state)) return false;
   state.handoffPending = false;
+  delete state.initialPlanPending;
   state.status = "inserting";
   state.autoContinueEnabled = true;
   state.lastLifecycleSignal = "conversation-handoff-started";
@@ -721,14 +1009,28 @@ function recoverInterruptedRun(ctx: ReduceContext): boolean {
   return true;
 }
 
+function recoverUnsubmittedQueue(ctx: ReduceContext): boolean {
+  const state = ctx.state;
+  if (state.status !== "inserting" || !state.pendingQueuedUserText) return false;
+  restorePendingQueue(state);
+  note(ctx, "info", "Restored an unsubmitted queued message after reload");
+  handleContinue(ctx);
+  return true;
+}
+
 function finishCooldown(ctx: ReduceContext): boolean {
   const state = ctx.state;
   if (state.status !== "cooldown") return false;
+  if (state.pendingQueuedUserText) {
+    fail(ctx, "send-failed", "Previous queued message delivery is unconfirmed; check the chat.");
+    return true;
+  }
 
   const queue = queuedMessages(state);
   const nextQueued = queue.shift();
   if (nextQueued) {
     setQueuedMessages(state, queue);
+    state.pendingQueuedUserText = nextQueued;
     state.status = "inserting";
     state.lastUserText = nextQueued;
     note(ctx, "send", "Sending queued user message");
@@ -759,6 +1061,11 @@ function handlePageSignal(ctx: ReduceContext, signal: PageSignal): void {
     case "conversation-full":
       if (!ctx.state.repo || !isContinuablePhase(ctx.state)) {
         fail(ctx, "conversation-full", "This conversation reached its maximum length.");
+        return;
+      }
+      if (ctx.state.status === "inserting") restorePendingQueue(ctx.state);
+      if (ctx.state.pendingQueuedUserText) {
+        fail(ctx, "send-failed", "Resolve pending queue delivery before continuing in a new chat.");
         return;
       }
       ctx.state.status = "paused";

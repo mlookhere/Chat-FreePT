@@ -26,6 +26,12 @@ export interface Marker {
   item?: string;
   note?: string;
   url?: string;
+  branch?: string;
+  issue?: string;
+  pr?: string;
+  ci?: string;
+  checks?: string;
+  actions?: string;
   /** The exact text the marker was parsed from, for the activity log. */
   raw: string;
 }
@@ -60,6 +66,8 @@ export interface RunState {
   phase: Phase;
   status: RunStatus;
   idea: string;
+  /** Initial plan has not reached the durable pre-send boundary. */
+  initialPlanPending?: true;
   repoMode: RepoMode;
   /** Legacy repository input retained for v1 persisted-run compatibility. */
   repoName: string;
@@ -75,6 +83,14 @@ export interface RunState {
   queuedUserText?: string;
   /** Ordered user-authored messages sent before generic automatic continuation. */
   queuedUserTexts?: string[];
+  /** Last native draft accepted into the queue, until its editor clear is acknowledged. */
+  queuedDraftText?: string;
+  /** Reserved queue message retained until native send confirmation. */
+  pendingQueuedUserText?: string;
+  /** Stable user turn preceding a reserved queue submission. */
+  pendingQueueBaselineUserKey?: string;
+  /** Completed assistant reply retained until the reserved delivery is verified. */
+  pendingQueueReply?: { marker: Marker | null; text: string; assistantKey?: string };
   /** Most recent human-authored project/reply/queued message for the integrated status surface. */
   lastUserText?: string;
   /** Last accepted ChatGPT lifecycle signal used by the durable checkpoint summary. */

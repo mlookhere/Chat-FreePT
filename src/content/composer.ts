@@ -1,5 +1,5 @@
 import { log } from "../common/log";
-import { query, require_ } from "./selectors";
+import { composerHasProtectedContent, query, require_ } from "./selectors";
 
 export interface InsertResult {
   ok: boolean;
@@ -15,11 +15,52 @@ function normalized(text: string | null | undefined): string {
 
 export function composerText(): string {
   const el = query("composer") as HTMLElement | null;
-  return el?.textContent ?? "";
+  return el ? readComposer(el) : "";
 }
 
 export function composerIsEmpty(): boolean {
+  const editor = query("composer");
+  if (!editor) return true;
+  if (composerHasProtectedContent(editor)) return false;
   return normalized(composerText()).length === 0;
+}
+
+function readInline(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.nodeValue ?? "";
+  if (!(node instanceof Element)) return "";
+  if (node.tagName === "BR") {
+    return node.classList.contains("ProseMirror-trailingBreak") ? "" : "\n";
+  }
+  return Array.from(node.childNodes, readInline).join("");
+}
+
+function readBlock(node: Node): string {
+  if (node.childNodes.length === 1 && node.firstChild instanceof HTMLBRElement) return "";
+  return readInline(node);
+}
+
+function readComposer(el: HTMLElement): string {
+  // ProseMirror can represent line breaks with paragraphs or inline hardBreak nodes.
+  const nodes = Array.from(el.childNodes);
+  if (
+    nodes.length &&
+    nodes.every((node) => node instanceof HTMLElement && /^(P|DIV)$/.test(node.tagName))
+  ) {
+    return nodes.map(readBlock).join("\n");
+  }
+  return el.innerText ?? el.textContent ?? "";
+}
+
+function canonicalPrompt(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u00a0/g, " ")
+    .trim();
+}
+
+export function composerMatchesPrompt(text: string): boolean {
+  const expected = canonicalPrompt(text);
+  return expected.length > 0 && canonicalPrompt(composerText()) === expected;
 }
 
 function focusComposer(el: HTMLElement): void {
@@ -34,16 +75,49 @@ function focusComposer(el: HTMLElement): void {
   }
 }
 
-function clearComposer(el: HTMLElement): void {
-  if (normalized(el.textContent).length === 0) return;
-  focusComposer(el);
-  document.execCommand("selectAll", false);
-  document.execCommand("delete", false);
+export interface NativeDraft {
+  editor: HTMLElement;
+  form: HTMLFormElement;
+  text: string;
+  html: string;
+}
+
+/** Only plain text can be represented by the durable message queue. */
+export function captureNativeDraft(): NativeDraft | null {
+  const editor = query("composer");
+  const form = editor?.closest("form");
+  if (!(editor instanceof HTMLElement) || !form || composerHasProtectedContent(editor)) return null;
+  const text = readComposer(editor);
+  if (!text.trim()) return null;
+  return { editor, form, text, html: editor.innerHTML };
+}
+
+export function sameNativeDraft(a: NativeDraft, b: NativeDraft): boolean {
+  return a.editor === b.editor && a.form === b.form && a.text === b.text && a.html === b.html;
+}
+
+/** Never clear a replacement editor, new edits, or newly attached files. */
+export function clearNativeDraft(draft: NativeDraft): boolean {
+  const current = captureNativeDraft();
+  if (!current || !sameNativeDraft(current, draft)) return false;
+  const selection = window.getSelection();
+  if (!selection) return false;
+  try {
+    draft.editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(draft.editor);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.execCommand("delete");
+    return query("composer") === draft.editor && composerIsEmpty();
+  } catch {
+    return false;
+  }
 }
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
-    requestAnimationFrame(() => setTimeout(resolve, 50));
+    setTimeout(resolve, 50);
   });
 }
 
@@ -107,6 +181,14 @@ const STRATEGIES: [string, (el: HTMLElement, text: string) => boolean][] = [
   ["dom", domInsert],
 ];
 
+function extensionFieldFocused(): boolean {
+  const active = document.activeElement;
+  return (
+    (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) &&
+    active.closest("#cfpt-overlay-root") !== null
+  );
+}
+
 export async function insertPrompt(
   text: string,
   isCancelled: () => boolean = NEVER_CANCEL,
@@ -121,29 +203,64 @@ export async function insertPrompt(
   }
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
 
-  const want = normalized(text).length;
+  if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
+  if (composerHasProtectedContent(el)) {
+    return { ok: false, error: "chat contains attachments or rich content; draft preserved" };
+  }
+  if (composerMatchesPrompt(text)) return { ok: true, strategy: "staged" };
+  if (!composerIsEmpty()) return { ok: false, error: "the composer has your draft in it" };
+
+  return tryInsertionStrategies(el, text, isCancelled);
+}
+
+async function tryInsertionStrategies(
+  el: HTMLElement,
+  text: string,
+  isCancelled: () => boolean,
+): Promise<InsertResult> {
   for (const [name, strategy] of STRATEGIES) {
-    if (isCancelled()) return { ok: false, error: "insert cancelled" };
-    focusComposer(el);
-    clearComposer(el);
-    await nextFrame();
-    if (isCancelled()) return { ok: false, error: "insert cancelled" };
-    if (!strategy(el, text)) continue;
-    await nextFrame();
-    if (isCancelled()) return { ok: false, error: "insert cancelled" };
-    const got = normalized(el.textContent).length;
-    if (got >= Math.floor(want * 0.98)) {
-      log.debug(`insertPrompt ok via ${name} (${got}/${want} chars)`);
-      return { ok: true, strategy: name };
-    }
-    log.debug(`insertPrompt via ${name} incomplete (${got}/${want} chars)`);
+    const result = await attemptInsertion(el, text, name, strategy, isCancelled);
+    if (result) return result;
   }
   return { ok: false, error: "no insertion strategy stuck" };
 }
 
+async function attemptInsertion(
+  el: HTMLElement,
+  text: string,
+  name: string,
+  strategy: (el: HTMLElement, text: string) => boolean,
+  isCancelled: () => boolean,
+): Promise<InsertResult | null> {
+  if (isCancelled()) return { ok: false, error: "insert cancelled" };
+  if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
+  focusComposer(el);
+  await nextFrame();
+  if (isCancelled()) return { ok: false, error: "insert cancelled" };
+  if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
+  if (query("composer") !== el || !composerIsEmpty()) {
+    return { ok: false, error: "composer changed before insertion" };
+  }
+  const attempted = strategy(el, text);
+  await nextFrame();
+  if (isCancelled()) return { ok: false, error: "insert cancelled" };
+  if (query("composer") !== el) return { ok: false, error: "composer replaced during insertion" };
+  if (attempted && !composerHasProtectedContent(el) && composerMatchesPrompt(text)) {
+    log.debug(`insertPrompt ok via ${name}`);
+    return { ok: true, strategy: name };
+  }
+  if (!composerIsEmpty()) {
+    return { ok: false, error: "incomplete insertion; draft preserved" };
+  }
+  return null;
+}
+
 function sendButtonReady(): HTMLButtonElement | null {
-  const btn = query("sendButton") as HTMLButtonElement | null;
-  if (!btn) return null;
+  const editor = query("composer");
+  const form = editor?.closest("form");
+  const btn = query("sendButton", form ?? document);
+  if (!(btn instanceof HTMLButtonElement)) return null;
+  if (form && btn.form !== form) return null;
   if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return null;
   return btn;
 }
@@ -176,6 +293,41 @@ function waitFor<T>(
   });
 }
 
+function submitNativeButton(button: HTMLButtonElement): void {
+  const form = button.form;
+  if (
+    button.type === "submit" &&
+    form &&
+    form === query("composer")?.closest("form") &&
+    form.matches('form[data-chatgpt-composer], form[data-type="unified-composer"]') &&
+    typeof form.requestSubmit === "function"
+  ) {
+    form.requestSubmit(button);
+    return;
+  }
+  button.click();
+}
+
+function sendBlockReason(editor: Element, isStreaming: () => boolean): string | null {
+  if (composerHasProtectedContent(editor)) {
+    return "chat contains attachments or rich content; draft preserved";
+  }
+  if (extensionFieldFocused()) return "finish editing the FreePT field";
+  if (isStreaming()) return "generation already in progress";
+  return null;
+}
+
+function stagedSendBlockReason(
+  button: HTMLButtonElement,
+  editor: Element | null,
+  prompt: string,
+  isStreaming: () => boolean,
+): string | null {
+  if (sendButtonReady() !== button) return "send button changed";
+  if (!editor || !composerMatchesPrompt(prompt)) return "staged prompt changed; draft preserved";
+  return sendBlockReason(editor, isStreaming);
+}
+
 export interface SendResult {
   ok: boolean;
   error?: string;
@@ -186,24 +338,38 @@ export interface SendResult {
  * or upload menu can silently swallow the click, so one Escape-and-retry is built in.
  */
 export async function clickSend(
+  prompt: string,
   isStreaming: () => boolean,
   isCancelled: () => boolean = NEVER_CANCEL,
+  authorizeSend: () => Promise<boolean> = async () => true,
 ): Promise<SendResult> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     const btn = await waitFor(sendButtonReady, 8000, 150, isCancelled);
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (!btn) return { ok: false, error: "send button never became ready" };
-    btn.click();
+    if (!(await authorizeSend()) || isCancelled()) {
+      return { ok: false, error: "send ownership unavailable" };
+    }
+    const editor = query("composer");
+    const blocked = stagedSendBlockReason(btn, editor, prompt, isStreaming);
+    if (blocked) return { ok: false, error: blocked };
+
+    submitNativeButton(btn);
     const confirmed = await waitFor(
-      () => (composerIsEmpty() || isStreaming() ? true : null),
+      () => (isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null),
       5000,
       150,
       isCancelled,
     );
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (confirmed) return { ok: true };
+    if (query("composer") !== editor || !composerMatchesPrompt(prompt)) {
+      return { ok: false, error: "send not confirmed; composer changed" };
+    }
     log.warn("send click did not take; escaping popovers and retrying once");
+    const retryBlocked = stagedSendBlockReason(btn, editor, prompt, isStreaming);
+    if (retryBlocked) return { ok: false, error: retryBlocked };
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     (query("composer") as HTMLElement | null)?.focus();
   }

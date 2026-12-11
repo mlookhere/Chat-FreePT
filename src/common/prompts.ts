@@ -24,6 +24,12 @@ PHASE: <Planning | Developing | Testing>
 REPO: <owner/name>
 ITEM: <n/m — current plan item, when applicable>
 NOTE: <one short line>
+BRANCH: <branch, when known>
+ISSUE: <actual GitHub issue URL, when known>
+PR: <actual GitHub pull request URL, when known>
+CI: <Not run | Queued | Running | Passed | Failed | Cancelled | Unknown>
+CHECKS: <observed check counts or summary, when known>
+ACTIONS: <actual GitHub Actions run URL, when known>
 URL: <most relevant link, optional>
 ${FENCE}
 
@@ -34,6 +40,8 @@ Use:
 - Testing — implementation is ready for human validation or an external test only I can perform.
 - Complete — the project is fully finished.
 - Error — an unrecoverable problem that cannot be solved with the available tools.
+
+Omit unknown optional fields and never invent URLs or check results. CI is Passed only when all required checks have run successfully; missing or unverified checks are Unknown or Not run.
 
 Do not mention the machine-style status spelling in normal prose. Never omit the block and never put anything after it.`;
 

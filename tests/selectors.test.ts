@@ -193,3 +193,114 @@ describe("composer launcher target", () => {
     expect(queryGuideTarget("composerPlusButton")?.dataset["testid"]).toBe("composer-plus-btn");
   });
 });
+
+describe("active conversation isolation", () => {
+  function mountPanes(): void {
+    document.body.innerHTML = [
+      '<div data-app-shell-active-page="false" style="display:none">',
+      CHATGPT_FIXTURE.replace('data-message-id="a2"', 'data-message-id="old"'),
+      "</div>",
+      '<div data-app-shell-active-page="true">',
+      CHATGPT_FIXTURE.replace('data-message-id="a2"', 'data-message-id="active"'),
+      "</div>",
+    ].join("");
+  }
+
+  it("scopes composer, send and transcript to the active app-shell pane", () => {
+    mountPanes();
+    const active = document.querySelector('[data-app-shell-active-page="true"]');
+    expect(active?.contains(query("composer"))).toBe(true);
+    expect(active?.contains(query("sendButton"))).toBe(true);
+    expect(active?.contains(queryGuideTarget("composerPlusButton"))).toBe(true);
+    expect(queryLast("assistantMessage")?.getAttribute("data-message-id")).toBe("active");
+    expect(queryAll("assistantMessage")).toHaveLength(2);
+  });
+
+  it("follows a pane switch without requiring a document reload", () => {
+    mountPanes();
+    const first = document.querySelector<HTMLElement>('[data-app-shell-active-page="false"]')!;
+    const second = document.querySelector<HTMLElement>('[data-app-shell-active-page="true"]')!;
+    first.style.display = "";
+    first.setAttribute("data-app-shell-active-page", "true");
+    second.style.display = "none";
+    second.setAttribute("data-app-shell-active-page", "false");
+    expect(first.contains(query("composer"))).toBe(true);
+    expect(queryLast("assistantMessage")?.getAttribute("data-message-id")).toBe("old");
+  });
+
+  it("fails closed during ambiguous active-pane transitions", () => {
+    mountPanes();
+    const first = document.querySelector<HTMLElement>('[data-app-shell-active-page="false"]')!;
+    first.setAttribute("data-app-shell-active-page", "true");
+    expect(query("composer")).toBeNull();
+    expect(query("sendButton")).toBeNull();
+    expect(queryLast("assistantMessage")).toBeNull();
+    expect(queryGuideTarget("composerPlusButton")).toBeNull();
+    expect(healthCheck().missing).toContain("composer");
+  });
+
+  it("rejects a hidden legacy conversation even when it is the only pane", () => {
+    document.querySelector("main")!.hidden = true;
+    expect(query("composer")).toBeNull();
+    expect(query("sendButton")).toBeNull();
+    expect(queryLast("assistantMessage")).toBeNull();
+  });
+
+  it("ignores a hidden duplicate composer inside the active pane", () => {
+    const original = query("composer");
+    const form = document.querySelector("form")!;
+    const hidden = form.cloneNode(true) as HTMLFormElement;
+    hidden.hidden = true;
+    form.before(hidden);
+
+    expect(query("composer")).toBe(original);
+    expect(query("sendButton")?.closest("form")).toBe(form);
+    expect(queryGuideTarget("composerPlusButton")?.closest("form")).toBe(form);
+  });
+
+  it("recognizes a unique visible pane on older multi-pane layouts", () => {
+    mountPanes();
+    document
+      .querySelectorAll("[data-app-shell-active-page]")
+      .forEach((pane) => pane.removeAttribute("data-app-shell-active-page"));
+    expect(queryLast("assistantMessage")?.getAttribute("data-message-id")).toBe("active");
+    expect(query("composer")).not.toBeNull();
+  });
+});
+
+describe("current virtualized transcript", () => {
+  it("finds the current native message nodes and transcript without legacy attributes", () => {
+    document.body.innerHTML = `
+      <main data-app-shell-active-page="true">
+        <div data-rail-chat-transcript="true">
+          <div data-turn-key="turn-1">
+            <div data-user-message-bubble>Continue work</div>
+            <div data-talvt-turn-state="complete">
+              <div data-chatgpt-assistant-response>Checkpoint</div>
+            </div>
+          </div>
+        </div>
+        <form data-chatgpt-composer>
+          <div data-composer-input><div role="textbox" contenteditable="true"></div></div>
+        </form>
+      </main>`;
+    expect(queryLast("assistantMessage")?.textContent).toBe("Checkpoint");
+    expect(queryLast("userMessage")?.textContent).toBe("Continue work");
+    expect(query("conversationRoot")?.hasAttribute("data-rail-chat-transcript")).toBe(true);
+    expect(query("composer")?.getAttribute("role")).toBe("textbox");
+  });
+});
+
+describe("native editable target", () => {
+  it("prefers the editable child of a noneditable textbox wrapper", () => {
+    document.body.innerHTML = `
+      <form data-chatgpt-composer>
+        <div data-composer-input>
+          <div role="textbox" contenteditable="false">
+            <div contenteditable="true" id="editor"></div>
+          </div>
+        </div>
+      </form>`;
+    expect(query("composer")?.id).toBe("editor");
+  });
+});

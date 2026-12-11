@@ -84,43 +84,50 @@ export async function deleteRun(conversationId: string): Promise<void> {
   await extensionStorage("local", "remove", runKey(conversationId));
 }
 
-const LOCK_PREFIX = "cfpt:lock:";
-const LOCK_STALE_MS = 15000;
-
-interface TabLock {
-  nonce: string;
-  at: number;
+async function requestTabLock(
+  operation: "acquire" | "heartbeat" | "release" | "save" | "adopt" | "rollover",
+  conversationId: string,
+  nonce: string,
+  snapshot?: RunState,
+): Promise<boolean> {
+  const response = (await chrome.runtime.sendMessage({
+    type: "cfpt-tab-lock",
+    operation,
+    conversationId,
+    nonce,
+    ...(snapshot ? { snapshot } : {}),
+  })) as { ok?: boolean; owned?: boolean; error?: string } | undefined;
+  if (!response?.ok || typeof response.owned !== "boolean") {
+    throw new Error(`FreePT tab lock service unavailable (${response?.error ?? "no response"})`);
+  }
+  return response.owned;
 }
 
-function lockKey(conversationId: string): string {
-  return `${LOCK_PREFIX}${conversationId}`;
+/** Save and renew ownership in the same serialized worker operation. */
+export function saveOwnedRun(state: RunState, nonce: string): Promise<boolean> {
+  return requestTabLock("save", state.conversationId, nonce, normalizeRunRepositoryState(state));
 }
 
-/** One tab drives a conversation at a time; a lock is stale after 15s without heartbeat. */
-export async function acquireTabLock(conversationId: string, nonce: string): Promise<boolean> {
-  const key = lockKey(conversationId);
-  const found = await extensionStorage("local", "get", key);
-  const lock = found[key] as TabLock | undefined;
-  if (lock && lock.nonce !== nonce && Date.now() - lock.at < LOCK_STALE_MS) return false;
-  await extensionStorage("local", "set", { [key]: { nonce, at: Date.now() } satisfies TabLock });
-  return true;
+/** Create a handoff checkpoint only while the source conversation is owned. */
+export function saveOwnedHandoff(
+  sourceConversationId: string,
+  state: RunState,
+  nonce: string,
+): Promise<boolean> {
+  const snapshot = normalizeRunRepositoryState(state);
+  return requestTabLock("rollover", sourceConversationId, nonce, snapshot);
 }
 
-/** Refresh only a lock this tab still owns; never overwrite a newer owner after suspension. */
-export async function heartbeatTabLock(conversationId: string, nonce: string): Promise<boolean> {
-  const key = lockKey(conversationId);
-  const found = await extensionStorage("local", "get", key);
-  const lock = found[key] as TabLock | undefined;
-  if (!lock || lock.nonce !== nonce) return false;
-  await extensionStorage("local", "set", { [key]: { nonce, at: Date.now() } satisfies TabLock });
-  return true;
+export function acquireTabLock(conversationId: string, nonce: string): Promise<boolean> {
+  return requestTabLock("acquire", conversationId, nonce);
+}
+
+export function heartbeatTabLock(conversationId: string, nonce: string): Promise<boolean> {
+  return requestTabLock("heartbeat", conversationId, nonce);
 }
 
 export async function releaseTabLock(conversationId: string, nonce: string): Promise<void> {
-  const key = lockKey(conversationId);
-  const found = await extensionStorage("local", "get", key);
-  const lock = found[key] as TabLock | undefined;
-  if (lock && lock.nonce === nonce) await extensionStorage("local", "remove", key);
+  await requestTabLock("release", conversationId, nonce);
 }
 
 /**
@@ -148,17 +155,7 @@ export async function adoptConversationOwnership(
   const oldConversationId = state.conversationId;
   if (oldConversationId === newConversationId) return state;
 
-  const acquired = await acquireTabLock(newConversationId, nonce);
-  if (!acquired) return null;
-
-  let migrated: RunState;
-  try {
-    migrated = await migrateRunKey(state, newConversationId);
-  } catch (error) {
-    await releaseTabLock(newConversationId, nonce);
-    throw error;
-  }
-
-  await releaseTabLock(oldConversationId, nonce);
-  return migrated;
+  const migrated = normalizeRunRepositoryState({ ...state, conversationId: newConversationId });
+  const adopted = await requestTabLock("adopt", oldConversationId, nonce, migrated);
+  return adopted ? migrated : null;
 }

@@ -41,7 +41,11 @@ export function installChromeMock(): { local: Store; sync: Store } {
   (globalThis as Record<string, unknown>)["chrome"] = {
     storage: { local: local.area, sync: sync.area },
     runtime: {
-      sendMessage: async () => undefined,
+      sendMessage: async (message?: { type?: string }) => {
+        if (message?.type !== "cfpt-tab-lock") return undefined;
+        const { handleTabLockRequest } = await import("../src/background/storage-broker");
+        return handleTabLockRequest(message, "https://chatgpt.com/c/test");
+      },
       getURL: (path: string) => `chrome-extension://test/${path}`,
     },
   };
