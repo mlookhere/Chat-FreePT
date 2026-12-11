@@ -55,6 +55,7 @@ export class RunController {
   private reloadRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
   private networkCompletedCurrentTurn = false;
   private networkActive = false;
+  private networkCompletionHint = false;
   private networkRequestId: string | undefined;
   private readonly unsubscribeChatState: () => void;
   private lastSignal: string | null = null;
@@ -299,12 +300,15 @@ export class RunController {
   }
 
   private onStreamStatus(event: ChatStateEvent): void {
-    if (event.status !== "COMPLETE" || !this.isReplyInProgress()) return;
-    if (this.networkCompletedCurrentTurn) return;
+    if (!this.isReplyInProgress() || this.networkCompletedCurrentTurn) return;
     if ((event.generationRequestId ?? null) !== (this.networkRequestId ?? null)) return;
-    // A status poll cannot prove that an open generation transport has finished.
-    if (this.networkActive) return;
-    this.scheduleNetworkSettleFallback(event.requestId ?? "status");
+    if (this.networkActive) {
+      this.networkCompletionHint = event.status === "COMPLETE";
+      return;
+    }
+    if (event.status === "COMPLETE") {
+      this.scheduleNetworkSettleFallback(event.requestId ?? "status");
+    }
   }
 
   private isObsoleteNetworkEvent(event: ChatStateEvent): boolean {
@@ -335,8 +339,11 @@ export class RunController {
   }
 
   private replyBusy(): boolean {
+    return this.networkActive || this.nativeReplyBusy();
+  }
+
+  private nativeReplyBusy(): boolean {
     return (
-      this.networkActive ||
       this.watcher.isStreaming() ||
       toolCallIndicatorVisible() ||
       Boolean(queryGuideTarget("githubPermissionPrompt"))
@@ -357,6 +364,7 @@ export class RunController {
   }
 
   private onGenerationStart(): void {
+    this.networkCompletionHint = false;
     this.clearNetworkSettleTimer();
     this.clearReloadRecoveryTimer();
     this.networkCompletedCurrentTurn = false;
@@ -605,6 +613,7 @@ export class RunController {
       this.resetObservedAssistant();
       return;
     }
+    if (this.recoverMissingNetworkCompletion()) return;
     if (this.replyBusy()) {
       this.resetObservedAssistant();
       if (this.isReplyInProgress()) this.dispatch({ type: "STREAM_STARTED" });
@@ -619,6 +628,27 @@ export class RunController {
       return;
     }
     this.observeAssistant(message, now);
+  }
+
+  /** Recover a lost terminal event only with a matching poll and a completed native turn. */
+  private recoverMissingNetworkCompletion(): boolean {
+    if (!this.networkActive || !this.networkCompletionHint || !this.isReplyInProgress()) {
+      return false;
+    }
+    if (this.nativeReplyBusy()) return false;
+    const message = completedCheckpoint(this.state.conversationId);
+    if (!message?.marker || !this.isFreshAssistant(message)) return false;
+    this.networkActive = false;
+    this.networkCompletionHint = false;
+    this.networkCompletedCurrentTurn = true;
+    this.clearNetworkSettleTimer();
+    this.dispatch({
+      type: "REPLY_COMPLETE",
+      marker: message.marker,
+      text: message.text,
+      assistantKey: message.key,
+    });
+    return true;
   }
 
   private reportLiveState(): void {
@@ -896,6 +926,7 @@ export class RunController {
   }
 
   private armExpectedReply(kind: PromptKind): void {
+    this.networkCompletionHint = false;
     this.clearNetworkSettleTimer();
     this.networkRequestId = undefined;
     this.networkCompletedCurrentTurn = false;

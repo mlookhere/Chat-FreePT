@@ -334,6 +334,69 @@ describe("RunController stream status correlation", () => {
   });
 });
 
+describe("RunController missing network completion", () => {
+  it("recovers a completed native checkpoint only after matching status and idle UI", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    emitChatState({ version: 1, event: "generation-start", requestId: "active" });
+    const text = "CHATFREEPT_STATUS: Testing";
+    mocks.completedCheckpoint.mockReturnValue({
+      key: "message:final",
+      text,
+      marker: { status: "TESTING", version: 1, raw: text },
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(controller.state.status).toBe("streaming");
+
+    mocks.toolCallIndicatorVisible.mockReturnValue(true);
+    emitChatState({
+      version: 1,
+      event: "stream-status",
+      generationRequestId: "active",
+      status: "COMPLETE",
+    });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(controller.state.status).toBe("streaming");
+
+    mocks.toolCallIndicatorVisible.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(controller.state.status).toBe("awaiting_user");
+    expect(controller.state.phase).toBe("testing");
+    expect(controller.state.lastProcessedAssistantKey).toBe("message:final");
+    emitChatState({ version: 1, event: "generation-complete", requestId: "active" });
+    expect(controller.state.status).toBe("awaiting_user");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("does not recover an old checkpoint or carry the hint into a new generation", async () => {
+    vi.useFakeTimers();
+    const controller = makeController({
+      ...streamingState(),
+      replyBaselineAssistantKey: "message:old",
+    });
+    emitChatState({ version: 1, event: "generation-start", requestId: "old" });
+    emitChatState({
+      version: 1,
+      event: "stream-status",
+      generationRequestId: "old",
+      status: "COMPLETE",
+    });
+    const text = "CHATFREEPT_STATUS: Continue";
+    const marker = { status: "CONTINUE", version: 1, raw: text };
+    mocks.completedCheckpoint.mockReturnValue({ key: "message:old", text, marker });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(controller.state.status).toBe("streaming");
+
+    emitChatState({ version: 1, event: "generation-start", requestId: "new" });
+    mocks.completedCheckpoint.mockReturnValue({ key: "message:new", text, marker });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(controller.state.status).toBe("streaming");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});
+
 describe("RunController network completion reconciliation", () => {
   it("ignores completion and abort events from a superseded network request", () => {
     const controller = makeController(streamingState());
