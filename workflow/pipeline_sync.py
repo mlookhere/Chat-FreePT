@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""Report where a vendored copy of the control plane has drifted from upstream.
-
-The plane is distributed by vendoring, not by installing: the Claude Code hooks have to sit
-in the consumer's own `.claude/` for the runtime to load them at all, so there is no version
-of this that a package manager could do instead. Vendored copies drift, quietly, and the
-drift that matters is not a consumer's local edit -- it is an upstream fix the consumer never
-received, which looks exactly like a repository that is up to date.
-
-So this reports rather than applies. Knowing a hook is three commits behind is the whole
-value; overwriting it is a decision with a merge in it, and the consumer is the one who knows
-whether their edit was deliberate.
-
-What is compared is the code the plane owns. Configuration and tests are excluded on purpose:
-`.claude-workflow.json` is where a consumer is *supposed* to differ, and reporting that as
-drift would train people to ignore the report.
-"""
+"""Report drift in portable ChatGPT CI files without changing the consumer repository."""
 
 from __future__ import annotations
 
@@ -28,17 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # Directories the plane owns outright, and single files alongside them. Anything matching a
 # tree here is compared; anything under EXCLUDED is not, however it matched.
 PORTABLE_TREES = (
-    ".claude/agents",
-    ".claude/bin",
-    ".claude/hooks",
-    ".claude/rules",
-    ".claude/skills",
     ".github/workflows",
     "ci",
     "scripts",
     "workflow",
 )
-PORTABLE_FILES = ("flow", ".pre-commit-config.yaml", ".gitignore.claude-ci")
+PORTABLE_FILES = ("flow", ".pre-commit-config.yaml")
 # Consumer-owned, so a difference here is the adoption working rather than drift.
 EXCLUDED = (
     "ci/requirements-ci.txt",

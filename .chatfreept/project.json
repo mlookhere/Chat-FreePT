@@ -56,7 +56,7 @@
     "zero_is_success": false
   },
   "migration": {
-    "legacy_runtime_present": true,
+    "legacy_runtime_present": false,
     "neutral_migration_pending": true,
     "do_not_vendor": [
       ".claude/",

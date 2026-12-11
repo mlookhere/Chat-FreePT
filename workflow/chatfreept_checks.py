@@ -15,7 +15,7 @@ from typing import Any, cast
 ROOT = Path(__file__).resolve().parents[1]
 SHA = re.compile(r"^[a-f0-9]{40}$")
 EVENTS = {"pull_request", "merge_group"}
-OPTIONAL_SKIPPED = {"Dependency review", "CodeQL for Actions", "Optional Claude advisory review"}
+OPTIONAL_SKIPPED = {"Dependency review", "CodeQL for Actions"}
 
 
 def record(value: Any, label: str) -> dict[str, Any]:
