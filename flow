@@ -1,6 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
 # shellcheck source=scripts/lib/python.sh
 . "$ROOT/scripts/lib/python.sh"
-exec "$(resolve_python)" "$ROOT/workflow/claude_flow.py" "$@"
+PY="$(resolve_python)"
+case "${1:-help}" in
+  sync-control)
+    shift
+    if [[ "$#" != 0 ]]; then echo "sync-control takes no arguments" >&2; exit 2; fi
+    exec "$PY" workflow/chatfreept_control.py
+    ;;
+  doctor)
+    shift
+    exec "$PY" workflow/self_test.py "$@"
+    ;;
+  verify-checks)
+    shift
+    exec "$PY" workflow/chatfreept_checks.py "$@"
+    ;;
+  verify-repository)
+    shift
+    if [[ "$#" != 0 ]]; then echo "verify-repository takes no arguments" >&2; exit 2; fi
+    exec "$PY" workflow/chatfreept_setup.py --verify
+    ;;
+  help|--help|-h)
+    printf '%s\n' 'Chat FreePT deterministic CI commands:' \
+      '  ./flow doctor [--ci]' \
+      '  ./flow sync-control' \
+      '  ./flow verify-checks --evidence FILE' \
+      '  ./flow verify-repository' \
+      'Issue, branch, PR, and release operations use ChatGPT GitHub MCP.'
+    ;;
+  *)
+    echo "Unsupported local operation: $1. Use ChatGPT GitHub MCP for project mutations." >&2
+    exit 2
+    ;;
+esac
