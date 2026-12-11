@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = json.loads((ROOT / ".claude-workflow.json").read_text(encoding="utf-8"))
+CONFIG = json.loads((ROOT / ".chatfreept" / "github.json").read_text(encoding="utf-8"))
+CI_CONFIG = json.loads((ROOT / ".chatfreept" / "ci.json").read_text(encoding="utf-8"))
+REPOSITORY = f"{CONFIG['github']['expected_owner']}/{CONFIG['github']['expected_repository']}"
 LINK_RE = re.compile(r"\b(?:Refs|Fixes|Closes)\s+#(\d+)\b", re.IGNORECASE)
 STANDARD_SECTIONS = ("Result", "Implementation", "Verification", "Risk", "Remaining work")
 PLACEHOLDER_PATTERNS = (
@@ -25,7 +27,12 @@ PLACEHOLDER_PATTERNS = (
 
 def gh_json(*args: str) -> Any:
     result = subprocess.run(
-        ["gh", *args], cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True
+        ["gh", *args, "--repo", REPOSITORY],
+        cwd=ROOT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
     )
     if result.returncode != 0:
         print(result.stderr, file=sys.stderr)
@@ -147,7 +154,7 @@ def check_size(
     issue_labels: set[str],
     issue_number: int | None,
 ) -> list[str]:
-    quality = CONFIG.get("quality", {})
+    quality = CI_CONFIG["quality"]
     too_large = changed_files > int(quality.get("max_pr_files", 80)) or changed_lines > int(
         quality.get("max_pr_changed_lines", 4000)
     )
@@ -192,12 +199,37 @@ def check_authorship(
     return failures + check_branch_and_body(body, head, base, integration, branch_prefix, issue_number)
 
 
+def read_current_pr(event: dict[str, Any]) -> dict[str, Any]:
+    """Read current metadata for the exact PR revision that triggered the job."""
+    if event["repository"]["full_name"] != REPOSITORY:
+        raise SystemExit("PR event repository does not match the configured repository")
+    pr = event["pull_request"]
+    details = gh_json(
+        "pr",
+        "view",
+        str(pr["number"]),
+        "--json",
+        "number,body,headRefOid,headRefName,baseRefName,state,"
+        "files,labels,additions,deletions,changedFiles,isDraft",
+    )
+    expected = {
+        "number": pr["number"],
+        "headRefOid": pr["head"]["sha"],
+        "headRefName": pr["head"]["ref"],
+        "baseRefName": pr["base"]["ref"],
+        "state": "OPEN",
+    }
+    if any(details.get(key) != value for key, value in expected.items()):
+        raise SystemExit("PR revision or state changed; run CI on the current open PR")
+    return details
+
+
 def main() -> int:
     event_path = Path(os.environ["GITHUB_EVENT_PATH"])
     event = json.loads(event_path.read_text(encoding="utf-8"))
     pr = event["pull_request"]
-    number = int(pr["number"])
-    body = pr.get("body") or ""
+    details = read_current_pr(event)
+    body = details["body"] or ""
     head = str(pr["head"]["ref"])
     base = str(pr["base"]["ref"])
     integration = CONFIG["branches"]["integration"]
@@ -210,13 +242,6 @@ def main() -> int:
     if base == production and head != integration:
         failures.append(f"Production PRs must originate from `{integration}`, not `{head}`.")
 
-    details = gh_json(
-        "pr",
-        "view",
-        str(number),
-        "--json",
-        "files,labels,additions,deletions,changedFiles,isDraft",
-    )
     changed = [str(item["path"]) for item in details.get("files", [])]
     pr_labels = labels_for(details)
     if details.get("isDraft") and base == production:

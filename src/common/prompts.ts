@@ -118,18 +118,20 @@ const VENDOR_RECIPE_TEMPLATE = `## Vendoring the CI pipeline
 
 The project repo gets its CI control plane from {{TEMPLATE_REPO}}:
 
-1. Read the template tree and copy .claude/, ci/, workflow/, scripts/, flow,
-   .claude-workflow.json, .github/, .pre-commit-config.yaml, .gitattributes, plus a merged
-   .gitignore. Push in batches of at most 15 files per commit. Initial seeding is the one
-   sanctioned direct push.
-2. Compare template/project file counts and restore anything missing.
-3. Adapt .claude-workflow.json to the project: expected owner/repository, real commands and
-   stages, source extensions, and dependency risk paths.
+1. Read the current ChatGPT-only template tree and copy .chatfreept/, ci/, workflow/,
+   scripts/, flow, .github/, .pre-commit-config.yaml, .gitattributes, plus a merged
+   .gitignore. Exclude legacy Claude runtime, hooks, advisory workflows, and credentials.
+   Seed only an empty repository directly; existing repositories use a work branch and PR.
+2. Compare the intended template files with the project and reconcile intentional differences.
+3. Adapt .chatfreept/ci.json, github.json, project.json, and extension.json to the project:
+   repository identity, actual Issues, control Issue, real commands and stages, source
+   extensions, dependency risk paths, and required check names. Never copy upstream IDs.
 4. Adapt PR/release workflows for the project's toolchain while retaining
    ./scripts/bootstrap --ci and ./ci/run <stage> entry points and required job names.
 5. Inspect main/dev state. Ensure main contains the seeded starting commit and create dev
    from it when missing. Do not require changing the repository default branch.
-6. Create any missing CI-Pipline labels and the "[CONTROL] Current repository state" Issue.`;
+6. Reuse the existing "[CONTROL] Current repository state" Issue and labels; create only
+   genuinely missing records and persist their actual IDs in project.json.`;
 
 const PLAN_TEMPLATE = `# Chat FreePT protocol — planning
 

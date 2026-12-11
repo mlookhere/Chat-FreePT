@@ -35,14 +35,19 @@ resolve_system_python() {
   return 1
 }
 
+ci_runtime_home() {
+  printf '%s\n' "${CHATFREEPT_CI_HOME:-${CLAUDE_CI_HOME:-$HOME/.local/share/chatfreept-ci/v1}}"
+}
+
 resolve_python() {
-  local home="${CLAUDE_CI_HOME:-$HOME/.local/share/claude-code-ci/v2}"
+  local home
+  home="$(ci_runtime_home)"
   local candidate
 
-  # CLAUDE_CI_PYTHON is probed like every other candidate. An interpreter that
+  # The explicit CI interpreter is probed like every other candidate. An interpreter that
   # exists and is executable but does not run is exactly the failure this file
   # exists to prevent, and the value can come from the environment.
-  for candidate in "${CLAUDE_CI_PYTHON:-}" "$home/venv/bin/python" "$home/venv/Scripts/python.exe"; do
+  for candidate in "${CHATFREEPT_CI_PYTHON:-${CLAUDE_CI_PYTHON:-}}" "$home/venv/bin/python" "$home/venv/Scripts/python.exe"; do
     if python_runs "$candidate"; then
       printf '%s\n' "$candidate"
       return 0

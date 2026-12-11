@@ -15,7 +15,7 @@ on:
   workflow_run:
     # Only the workflows this repository actually has. A name here that matches nothing
     # never fires, so a stale entry is a trigger that silently does not exist.
-    workflows: ["PR CI", "Release gate"]
+    workflows: ["PR CI", "Release gate", "Security and supply chain"]
     types: [completed]
   workflow_dispatch:
 
@@ -91,4 +91,4 @@ jobs:
       - name: Synchronize the pinned control Issue
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 workflow/claude_flow.py sync-control
+        run: python3 workflow/chatfreept_control.py

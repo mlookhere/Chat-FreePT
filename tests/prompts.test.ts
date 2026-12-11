@@ -41,6 +41,10 @@ describe("repository-scoped prompts", () => {
     expect(prompt).toContain(planInput.idea);
     expect(prompt).toContain("Use **" + REPO + "** for this project");
     expect(prompt).toContain("mlookhere/CI-Pipline");
+    expect(prompt).toContain("copy .chatfreept/");
+    expect(prompt).not.toContain("copy .claude/");
+    expect(prompt).not.toContain(".claude-workflow.json");
+    expect(prompt).toContain("Never copy upstream IDs");
     expect(prompt).toContain("Operating contract (CI-Pipline)");
     expect(prompt).toContain("Plan ready");
     expect(prompt).not.toContain("permanently bound");
