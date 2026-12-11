@@ -108,7 +108,9 @@ function validTabLockRequest(value: unknown, senderUrl: string): value is TabLoc
   const request = value as Partial<TabLockRequest>;
   return (
     request.type === "cfpt-tab-lock" &&
-    ["acquire", "heartbeat", "release", "save", "adopt", "rollover"].includes(request.operation ?? "") &&
+    ["acquire", "heartbeat", "release", "save", "adopt", "rollover"].includes(
+      request.operation ?? "",
+    ) &&
     typeof request.conversationId === "string" &&
     request.conversationId.length > 0 &&
     request.conversationId.length <= 200 &&

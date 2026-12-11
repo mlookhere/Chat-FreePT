@@ -166,6 +166,9 @@ async function authorizeCurrentSend(): Promise<boolean> {
   const conversationId = currentConvId;
   const ctl = controller;
   const started = Date.now();
+  const href = location.href;
+  const urlConv = conversationIdFromUrl(href);
+  if (urlConv && urlConv !== conversationId) return false;
   try {
     if (!(await heartbeatTabLock(conversationId, tabNonce))) {
       loseOwnership(conversationId);
@@ -176,6 +179,7 @@ async function authorizeCurrentSend(): Promise<boolean> {
       ctl !== null &&
       controller === ctl &&
       currentConvId === conversationId &&
+      location.href === href &&
       Date.now() - started < HEARTBEAT_MS
     );
   } catch (error) {
@@ -287,6 +291,7 @@ async function tryTakeover(conversationId: string): Promise<void> {
 function loseOwnership(conversationId: string): void {
   if (contextGuard.invalidated || !controller || conversationId !== currentConvId) return;
   const state = controller.state;
+  if (state.conversationId !== conversationId) return;
   log.info("conversation ownership moved to another tab; becoming passive");
   enterPassive(state);
 }
@@ -362,7 +367,9 @@ async function onComposerNavigate(href: string): Promise<void> {
 
     let migrated;
     try {
-      migrated = await adoptConversationOwnership(ctl.state, urlConv, tabNonce);
+      migrated = await ctl.transferConversationId((snapshot) =>
+        adoptConversationOwnership(snapshot, urlConv, tabNonce),
+      );
     } catch (error) {
       if (contextGuard.handle(error)) return;
       log.warn("failed to adopt permanent conversation id", error);
@@ -385,7 +392,6 @@ async function onComposerNavigate(href: string): Promise<void> {
     }
 
     currentConvId = urlConv;
-    ctl.state = migrated;
     await ctl.flushState();
     clearRollover(pendingId);
     panel?.render(ctl.state);

@@ -156,6 +156,25 @@ export class RunController {
     void this.persistState(this.state);
   }
 
+  /** Queue the ownership transfer between old-id and new-id checkpoint writes. */
+  transferConversationId(
+    transfer: (snapshot: RunState) => Promise<RunState | null>,
+  ): Promise<boolean> {
+    const snapshot = this.state;
+    const result = this.persistQueue.then(async () => {
+      if (this.disposed) return false;
+      const migrated = await transfer(snapshot);
+      if (!migrated) return false;
+      this.state = { ...this.state, conversationId: migrated.conversationId };
+      return true;
+    });
+    this.persistQueue = result.catch((error) => {
+      this.handleChromeFailure("conversation ownership transfer failed", error);
+      return false;
+    });
+    return result;
+  }
+
   /** Serialize storage writes and append one final snapshot before navigation/disposal. */
   flushState(): Promise<boolean> {
     return this.persistState(this.state);
@@ -164,7 +183,10 @@ export class RunController {
   private persistState(state: RunState, retry = false): Promise<boolean> {
     this.persistQueue = this.persistQueue
       .then(async () => {
-        await this.writeSnapshot(state, retry);
+        const conversationId = this.state.conversationId;
+        const snapshot =
+          state.conversationId === conversationId ? state : { ...state, conversationId };
+        await this.writeSnapshot(snapshot, retry);
         return true;
       })
       .catch((err) => {

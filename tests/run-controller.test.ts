@@ -52,6 +52,53 @@ describe("RunController state persistence", () => {
   });
 });
 
+describe("RunController conversation ownership transfer", () => {
+  it("serializes adoption between old and new writes without losing queued changes", async () => {
+    const controller = makeController();
+    let complete!: () => void;
+    controller.dispatch({
+      type: "USER_UPDATE_DRAFT",
+      idea: "before transfer",
+      repoName: "owner/project",
+    });
+    const transfer = controller.transferConversationId(
+      (snapshot) =>
+        new Promise((resolve) => {
+          complete = () => resolve({ ...snapshot, conversationId: "permanent-id" });
+        }),
+    );
+    await flushAsync();
+    controller.dispatch({
+      type: "USER_UPDATE_DRAFT",
+      idea: "during transfer",
+      repoName: "owner/project",
+    });
+    await flushAsync();
+    expect(mocks.saveRun).toHaveBeenCalledTimes(1);
+    complete();
+    expect(await transfer).toBe(true);
+    expect(await controller.flushState()).toBe(true);
+    expect(controller.state.conversationId).toBe("permanent-id");
+    expect(controller.state.idea).toBe("during transfer");
+    const writes = mocks.saveRun.mock.calls.map(([snapshot]) => snapshot);
+    expect(writes.slice(1).every((snapshot) => snapshot.conversationId === "permanent-id")).toBe(
+      true,
+    );
+    expect(writes.at(-1)?.idea).toBe("during transfer");
+    controller.dispose();
+  });
+
+  it("retains source identity when transfer is rejected", async () => {
+    const controller = makeController();
+    const source = controller.state.conversationId;
+    expect(await controller.transferConversationId(async () => null)).toBe(false);
+    expect(await controller.flushState()).toBe(true);
+    expect(controller.state.conversationId).toBe(source);
+    expect(mocks.saveRun.mock.calls.at(-1)?.[0].conversationId).toBe(source);
+    controller.dispose();
+  });
+});
+
 describe("RunController durable queue acceptance", () => {
   it("reports the actual storage result for an accepted queue event", async () => {
     const controller = makeController(streamingState());
