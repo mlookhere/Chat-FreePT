@@ -24,6 +24,8 @@ const binding = {
 const source = {
   ...newRunState("source", 1),
   repo: binding.repo,
+  repoName: binding.repo,
+  repoMode: "existing" as const,
   phase: "developing" as const,
 };
 const pending = prepareConversationHandoff(source, binding.pendingId, 2);
@@ -179,7 +181,8 @@ describe("interrupted handoff preparation", () => {
     expect(canRetryPreparation(preparing, { ...paused, pauseReason: "Paused by you" }, href)).toBe(
       false,
     );
-    expect(canRetryPreparation({ ...preparing, stage: "ready" }, paused, href)).toBe(false);
+    expect(canRetryPreparation({ ...preparing, stage: "ready" }, paused, href)).toBe(true);
+    expect(canRetryPreparation(binding, paused, href)).toBe(false);
     expect(canRetryPreparation(preparing, paused, preparing.scope)).toBe(false);
   });
 
@@ -191,6 +194,18 @@ describe("interrupted handoff preparation", () => {
     expect(saved?.handoffReceipt).toBe(preparing.pendingId);
     expect(await ensurePreparedCheckpoint(preparing, paused, "tab-a")).toBe(true);
     expect(await loadRun(preparing.pendingId)).toEqual(saved);
+  });
+
+  it("resumes a ready checkpoint only while its unsent successor still exists", async () => {
+    await saveRun(paused);
+    expect(await acquireTabLock(sourceId, "tab-a")).toBe(true);
+    const ready = { ...preparing, stage: "ready" as const };
+    expect(await ensurePreparedCheckpoint(ready, paused, "tab-a")).toBe(false);
+    expect(await loadRun(ready.pendingId)).toBeNull();
+    expect(await ensurePreparedCheckpoint(preparing, paused, "tab-a")).toBe(true);
+    const saved = await loadRun(ready.pendingId);
+    expect(await ensurePreparedCheckpoint(ready, paused, "tab-a")).toBe(true);
+    expect(await loadRun(ready.pendingId)).toEqual(saved);
   });
 
   it("does not replace a successor that has already started", async () => {

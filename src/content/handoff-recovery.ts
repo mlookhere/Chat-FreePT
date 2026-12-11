@@ -86,13 +86,13 @@ function matchesTransferredHandoff(state: RunState, binding: RolloverBinding): b
   return state.repo === binding.repo && state.handoffReceipt === binding.pendingId;
 }
 
-/** Only an uncommitted pointer on its unchanged, automatically paused source can be retried. */
+/** Retry a staged handoff only on its unchanged, automatically paused source. */
 export function canRetryPreparation(
   binding: RolloverBinding,
   source: RunState,
   href: string,
 ): boolean {
-  if (binding.stage !== "preparing" || !isAutomaticRolloverSource(source)) return false;
+  if (!binding.stage || !isAutomaticRolloverSource(source)) return false;
   if (source.conversationId !== binding.sourceId || source.repo !== binding.repo) return false;
   if (source.updatedAt !== binding.sourceUpdatedAt) return false;
   return (
@@ -114,6 +114,8 @@ export async function ensurePreparedCheckpoint(
       existing.status === "paused"
     );
   }
+  // A ready pointer may already have transferred; absence is not permission to recreate it.
+  if (binding.stage !== "preparing") return false;
   const next = prepareConversationHandoff(source, binding.pendingId, Date.now());
   return saveOwnedHandoff(binding.sourceId, next, nonce);
 }
