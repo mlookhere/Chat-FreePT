@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
       event:
         | "generation-start"
         | "generation-complete"
+        | "generation-unconfirmed"
         | "generation-interrupted"
         | "generation-aborted"
         | "stream-status";

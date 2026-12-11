@@ -1,5 +1,5 @@
 import { conversationIdFromUrl } from "../content/navigation";
-import { extractNetworkMarker, type NetworkMarker } from "./network-marker";
+import { extractNetworkMarker, hasTerminalSseFrame, type NetworkMarker } from "./network-marker";
 
 const BRIDGE_SOURCE = "cfpt-chat-state-bridge";
 const EVENT_VERSION = 1;
@@ -13,6 +13,7 @@ interface ChatStatePayload {
   event:
     | "generation-start"
     | "generation-complete"
+    | "generation-unconfirmed"
     | "generation-interrupted"
     | "generation-aborted"
     | "stream-status";
@@ -66,6 +67,16 @@ type RequestScope = Pick<ChatStatePayload, "requestId" | "conversationId" | "gen
 async function inspectConversationResponse(response: Response, scope: RequestScope): Promise<void> {
   try {
     const raw = await response.text();
+    if (!response.ok) {
+      emit({ event: "generation-aborted", ...scope, reason: `HTTP ${response.status}` });
+      return;
+    }
+    if (response.headers.get("content-type")?.includes("text/event-stream")) {
+      if (!hasTerminalSseFrame(raw)) {
+        emit({ event: "generation-unconfirmed", ...scope, reason: "missing-terminal-frame" });
+        return;
+      }
+    }
     emit({ event: "generation-complete", ...scope, marker: extractNetworkMarker(raw) });
   } catch (error) {
     const name = error instanceof Error ? error.name : "";

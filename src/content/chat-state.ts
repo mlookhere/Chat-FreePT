@@ -6,6 +6,7 @@ export interface ChatStateEvent {
   event:
     | "generation-start"
     | "generation-complete"
+    | "generation-unconfirmed"
     | "generation-interrupted"
     | "generation-aborted"
     | "stream-status";

@@ -285,6 +285,9 @@ export class RunController {
         this.networkActive = false;
         this.onGenerationInterrupted();
         return;
+      case "generation-unconfirmed":
+        // Keep the logical generation busy until the correlated native recovery path succeeds.
+        return;
       case "generation-complete":
         this.networkActive = false;
         this.onGenerationComplete(event);

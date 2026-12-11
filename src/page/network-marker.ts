@@ -67,6 +67,11 @@ function candidateText(raw: string): string {
   return text;
 }
 
+/** A closed SSE response is not a completed generation without its terminal frame. */
+export function hasTerminalSseFrame(raw: string): boolean {
+  return raw.trimEnd().split(/\r?\n/).at(-1)?.trim() === "data: [DONE]";
+}
+
 /** Parse recognized assistant text only; unknown wire formats defer to the transcript. */
 export function extractNetworkMarker(raw: string): NetworkMarker | null {
   const marker = parseMarker(candidateText(raw));

@@ -334,6 +334,44 @@ describe("RunController stream status correlation", () => {
   });
 });
 
+describe("RunController unconfirmed transport closure", () => {
+  it("ignores a partial marker until a correlated completed native turn is available", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    emitChatState({ version: 1, event: "generation-start", requestId: "partial" });
+    emitChatState({
+      version: 1,
+      event: "generation-unconfirmed",
+      requestId: "partial",
+      reason: "missing-terminal-frame",
+    });
+    const text = "CHATFREEPT_STATUS: Testing";
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    mocks.lastAssistantMessage.mockReturnValue({ key: "message:partial", text });
+    watcher().callbacks.onComplete(text);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(controller.state.status).toBe("streaming");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    emitChatState({
+      version: 1,
+      event: "stream-status",
+      generationRequestId: "partial",
+      status: "COMPLETE",
+    });
+    mocks.completedCheckpoint.mockReturnValue({
+      key: "message:partial",
+      text,
+      marker: { status: "TESTING", version: 1, raw: text },
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(controller.state.status).toBe("awaiting_user");
+    expect(controller.state.phase).toBe("testing");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});
+
 describe("RunController missing network completion", () => {
   it("recovers a completed native checkpoint only after matching status and idle UI", async () => {
     vi.useFakeTimers();

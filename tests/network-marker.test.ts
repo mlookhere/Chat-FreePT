@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseMarker } from "../src/common/marker";
-import { extractNetworkMarker } from "../src/page/network-marker";
+import { extractNetworkMarker, hasTerminalSseFrame } from "../src/page/network-marker";
 
 describe("network marker extraction", () => {
   it.each([
@@ -92,5 +92,18 @@ describe("network marker extraction", () => {
     const patch = { p: "/message/content/parts/0", o: "append", v: "TUS: Complete" };
     expect(extractNetworkMarker(sse({ text: "CHATFREEPT_STA" }, patch))).toBeNull();
     expect(extractNetworkMarker(sse(snapshot("CHATFREEPT_STA", "tool"), patch))).toBeNull();
+  });
+});
+
+describe("SSE terminal frame detection", () => {
+  it.each([
+    ["data: [DONE]", true],
+    ["data: [DONE]\r\n\r\n", true],
+    ['data: {"text":"[DONE]"}\n', false],
+    ["data: [DONE]\n\ndata: partial", false],
+    ["data: partial", false],
+    ["", false],
+  ])("classifies terminal framing: %j", (raw, expected) => {
+    expect(hasTerminalSseFrame(raw)).toBe(expected);
   });
 });
