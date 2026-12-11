@@ -29,6 +29,20 @@ export function observedHandoff(
   };
 }
 
+const HYDRATION_ATTEMPTS = 20;
+const HYDRATION_INTERVAL_MS = 500;
+
+/** Wait for a native bound turn, never infer identity from an empty composer. */
+async function waitForBoundUser(href: string, destination: string): Promise<string | undefined> {
+  for (let attempt = 0; attempt < HYDRATION_ATTEMPTS; attempt += 1) {
+    if (location.href !== href) return undefined;
+    const user = lastBoundUserMessage(destination);
+    if (user) return user.text;
+    await new Promise<void>((resolve) => setTimeout(resolve, HYDRATION_INTERVAL_MS));
+  }
+  return undefined;
+}
+
 /** Recover an already-submitted handoff before a fresh controller can seed the chat again. */
 export async function recoverPreallocatedHandoff(
   binding: RolloverBinding,
@@ -37,6 +51,11 @@ export async function recoverPreallocatedHandoff(
 ): Promise<boolean> {
   const destination = conversationIdFromUrl(href);
   if (!destination || !matchesRolloverScope(binding, href)) return false;
+  const pending = await loadRun(binding.pendingId);
+  if (!pending || (await loadRun(destination))) return false;
+  if (pending.handoffReceipt !== binding.pendingId || pending.repo !== binding.repo) return false;
+  const userText = await waitForBoundUser(href, destination);
+  if (!userText || location.href !== href) return false;
   if (!(await acquireTabLock(binding.pendingId, nonce))) return false;
   try {
     const state = await loadRun(binding.pendingId);

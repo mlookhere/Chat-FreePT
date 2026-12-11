@@ -324,12 +324,9 @@ function validPendingHandoff(state: RunState): boolean {
   if (!state.conversationId.startsWith("pending:")) return true;
   const binding = readRollover();
   if (!state.handoffPending && binding?.pendingId !== state.conversationId) return true;
-  return Boolean(
-    binding &&
-      binding.pendingId === state.conversationId &&
-      binding.repo === state.repo &&
-      matchesRolloverScope(binding, location.href),
-  );
+  if (!binding || binding.pendingId !== state.conversationId) return false;
+  if (binding.repo !== state.repo) return false;
+  return matchesRolloverScope(binding, location.href);
 }
 
 async function initConversation(convId: string): Promise<void> {
@@ -396,13 +393,19 @@ async function activateComposerPage(): Promise<void> {
     onDiagnosticsExport: () => diagnostics.exportFile(),
     onContextInvalidated: () => contextGuard.invalidate(),
   });
+  await recoverAndInitialize();
+  if (!contextGuard.invalidated) log.info("Chat FreePT ready");
+}
+
+async function recoverAndInitialize(): Promise<void> {
   const href = location.href;
   const binding = readRollover();
-  if (binding && (await recoverPreallocatedHandoff(binding, href, tabNonce))) {
-    clearRollover(binding.pendingId);
+  if (binding) {
+    const recovered = await recoverPreallocatedHandoff(binding, href, tabNonce);
+    if (recovered) clearRollover(binding.pendingId);
   }
-  if (!contextGuard.invalidated) await initConversation(conversationKeyFromLocation());
-  if (!contextGuard.invalidated) log.info("Chat FreePT ready");
+  if (contextGuard.invalidated || location.href !== href) return;
+  await initConversation(conversationKeyFromLocation());
 }
 
 async function onComposerNavigate(href: string): Promise<void> {

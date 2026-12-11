@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHandoffPrompt } from "../src/common/prompts";
 import { newRunState, prepareConversationHandoff } from "../src/common/state-machine";
-import { observedHandoff } from "../src/content/handoff-recovery";
+import { loadRun, saveRun } from "../src/common/storage";
+import { observedHandoff, recoverPreallocatedHandoff } from "../src/content/handoff-recovery";
+import { installChromeMock } from "./chrome-mock";
 
 const binding = {
   pendingId: "pending:receipt",
@@ -38,5 +40,64 @@ describe("preallocated handoff evidence", () => {
   it("does not restart a deliberately paused submitted handoff", () => {
     const paused = { ...pending, handoffPending: false, pauseReason: "Paused by you" };
     expect(observedHandoff(paused, binding, buildHandoffPrompt(paused).trim())).toEqual(paused);
+  });
+});
+
+describe("preallocated handoff storage and transcript integration", () => {
+  const destination = "98765432-1234-1234-1234-123456789abc";
+  const scoped = { ...binding, scope: `${location.origin}/` };
+
+  function mountUser(id: string, text: string): void {
+    document.body.innerHTML = `<main data-chatgpt-conversation-selection-target="${id}">
+      <div data-message-author-role="user" data-message-id="seed"></div>
+    </main>`;
+    document.querySelector('[data-message-author-role="user"]')!.textContent = text;
+  }
+
+  beforeEach(async () => {
+    installChromeMock();
+    vi.useFakeTimers();
+    history.replaceState(null, "", `/c/${destination}`);
+    document.body.innerHTML = "<main></main>";
+    await saveRun(pending);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    history.replaceState(null, "", "/");
+    document.body.innerHTML = "";
+  });
+
+  it("recovers after the native transcript hydrates", async () => {
+    const recovery = recoverPreallocatedHandoff(scoped, location.href, "tab-a");
+    await vi.advanceTimersByTimeAsync(500);
+    mountUser(destination, buildHandoffPrompt(pending).trim());
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await recovery).toBe(true);
+    expect(await loadRun(binding.pendingId)).toBeNull();
+    expect(await loadRun(destination)).toMatchObject({
+      repo: binding.repo,
+      status: "streaming",
+      handoffPending: false,
+    });
+  });
+
+  it("preserves an existing destination checkpoint", async () => {
+    const existing = { ...newRunState(destination, 10), idea: "existing draft" };
+    await saveRun(existing);
+    mountUser(destination, buildHandoffPrompt(pending).trim());
+    expect(await recoverPreallocatedHandoff(scoped, location.href, "tab-a")).toBe(false);
+    expect(await loadRun(destination)).toEqual(existing);
+    expect(await loadRun(binding.pendingId)).not.toBeNull();
+  });
+
+  it("abandons hydration when navigation changes", async () => {
+    const recovery = recoverPreallocatedHandoff(scoped, location.href, "tab-a");
+    await vi.advanceTimersByTimeAsync(500);
+    history.replaceState(null, "", "/");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await recovery).toBe(false);
+    expect(await loadRun(binding.pendingId)).not.toBeNull();
+    expect(await loadRun(destination)).toBeNull();
   });
 });
