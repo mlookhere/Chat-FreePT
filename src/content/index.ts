@@ -1,6 +1,6 @@
 import { log } from "../common/log";
 import { buildHandoffPrompt } from "../common/prompts";
-import { isActive, newRunState, prepareConversationHandoff } from "../common/state-machine";
+import { isActive, isAutomaticRolloverSource, newRunState } from "../common/state-machine";
 import {
   acquireTabLock,
   adoptConversationOwnership,
@@ -8,7 +8,6 @@ import {
   loadRun,
   loadSettings,
   releaseTabLock,
-  saveOwnedHandoff,
   saveOwnedRun,
 } from "../common/storage";
 import type { RunState, Settings } from "../common/types";
@@ -16,7 +15,21 @@ import type { ContentRequest } from "../common/types";
 import { ensureChatStateBridge } from "./chat-state";
 import { DiagnosticsRecorder } from "./diagnostics";
 import { createExtensionContextGuard } from "./extension-context";
-import { conversationIdFromUrl, freshConversationUrl, watchNavigation } from "./navigation";
+import {
+  canRetryPreparation,
+  ensurePreparedCheckpoint,
+  recoverPreallocatedHandoff,
+  requiresHandoffEvidence,
+} from "./handoff-recovery";
+import {
+  conversationIdFromUrl,
+  freshConversationUrl,
+  matchesRolloverScope,
+  parseRolloverBinding,
+  serializeNavigation,
+  watchNavigation,
+  type RolloverBinding,
+} from "./navigation";
 import { chatGptPageMode, type ChatGptPageMode } from "./page-mode";
 import { RunController } from "./run-controller";
 import { require_ } from "./selectors";
@@ -30,6 +43,9 @@ const tabNonce = crypto.randomUUID();
 let panel: Panel | null = null;
 let controller: RunController | null = null;
 let currentConvId = "";
+let currentScope = "";
+let pageSuspended = false;
+let pageEpoch = 0;
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let takeoverTimer: ReturnType<typeof setTimeout> | undefined;
 let stopNavigation: (() => void) | undefined;
@@ -41,26 +57,36 @@ const diagnostics = new DiagnosticsRecorder({
 
 const contextGuard = createExtensionContextGuard(() => shutdownInvalidatedContext());
 
-function pendingRolloverId(): string | null {
+function pageInactive(): boolean {
+  return pageSuspended || contextGuard.invalidated;
+}
+
+function readRollover(): RolloverBinding | null {
   try {
-    const value = sessionStorage.getItem(ROLLOVER_SESSION_KEY);
-    return value?.startsWith("pending:") ? value : null;
+    return parseRolloverBinding(sessionStorage.getItem(ROLLOVER_SESSION_KEY));
   } catch {
     return null;
   }
 }
 
-function rememberRollover(conversationId: string): void {
+function pendingRolloverId(): string | null {
+  const binding = readRollover();
+  return binding && matchesRolloverScope(binding, location.href) ? binding.pendingId : null;
+}
+
+function rememberRollover(binding: RolloverBinding): boolean {
   try {
-    sessionStorage.setItem(ROLLOVER_SESSION_KEY, conversationId);
+    sessionStorage.setItem(ROLLOVER_SESSION_KEY, JSON.stringify(binding));
+    return true;
   } catch {
-    // Chrome storage still holds the handoff state; session storage only binds it to this tab.
+    log.warn("Cannot bind pending handoff to this tab; retaining source checkpoint.");
+    return false;
   }
 }
 
 function clearRollover(conversationId: string): void {
   try {
-    if (sessionStorage.getItem(ROLLOVER_SESSION_KEY) === conversationId) {
+    if (readRollover()?.pendingId === conversationId) {
       sessionStorage.removeItem(ROLLOVER_SESSION_KEY);
     }
   } catch {
@@ -120,9 +146,9 @@ async function disposeControllerPersisted(): Promise<void> {
 
 function startHeartbeat(): void {
   stopHeartbeat();
-  if (contextGuard.invalidated) return;
+  if (pageInactive()) return;
   heartbeatTimer = setInterval(() => {
-    if (contextGuard.invalidated) {
+    if (pageInactive()) {
       stopHeartbeat();
       return;
     }
@@ -135,31 +161,61 @@ function startHeartbeat(): void {
   }, HEARTBEAT_MS);
 }
 
+function ownsSourceRoute(ctl: RunController, href: string): boolean {
+  return !pageInactive() && controller === ctl && location.href === href;
+}
+
+function preparationBinding(state: RunState, href: string): RolloverBinding | null {
+  const previous = readRollover();
+  if (previous?.sourceId === state.conversationId) {
+    return canRetryPreparation(previous, state, href) ? previous : null;
+  }
+  if (!state.repo || !isAutomaticRolloverSource(state)) return null;
+  return {
+    pendingId: `pending:${crypto.randomUUID()}`,
+    sourceId: state.conversationId,
+    scope: freshConversationUrl(href),
+    repo: state.repo,
+    stage: "preparing",
+    sourceUpdatedAt: state.updatedAt,
+  };
+}
+
+async function commitPreparation(ctl: RunController, href: string): Promise<boolean> {
+  const source = ctl.state;
+  const binding = preparationBinding(source, href);
+  if (!binding || !rememberRollover(binding)) return false;
+  if (!(await ensurePreparedCheckpoint(binding, source, tabNonce))) return false;
+  if (!ownsSourceRoute(ctl, href) || ctl.state !== source) return false;
+  return rememberRollover({ ...binding, stage: "ready" });
+}
+
 async function rolloverConversation(state: RunState): Promise<void> {
   const ctl = controller;
-  if (contextGuard.invalidated || !state.repo || !ctl) return;
-  const sourceConversationId = state.conversationId;
+  if (pageInactive() || !state.repo || !ctl) return;
   const sourceUrl = location.href;
-  if (sourceConversationId !== currentConvId) return;
+  if (state.conversationId !== currentConvId) return;
 
   try {
     if (!(await ctl.flushState())) return;
-    if (controller !== ctl || location.href !== sourceUrl) return;
-    const nextConversationId = `pending:${crypto.randomUUID()}`;
-    const nextState = prepareConversationHandoff(ctl.state, nextConversationId, Date.now());
-    if (!(await saveOwnedHandoff(sourceConversationId, nextState, tabNonce))) return;
-    if (controller !== ctl || location.href !== sourceUrl) return;
-    rememberRollover(nextConversationId);
+    if (!ownsSourceRoute(ctl, sourceUrl)) return;
+    if (!(await commitPreparation(ctl, sourceUrl))) return;
     ctl.dispose();
     controller = null;
     stopHeartbeat();
     stopTakeoverRetry();
-    await releaseOwnedLock(sourceConversationId);
-    if (contextGuard.invalidated || location.href !== sourceUrl) return;
+    await releaseOwnedLock(state.conversationId);
+    if (pageInactive() || location.href !== sourceUrl) return;
     window.location.assign(freshConversationUrl(sourceUrl));
   } catch (error) {
     reportAsyncFailure("automatic conversation handoff failed", error);
   }
+}
+
+function isCurrentConversationRoute(href: string, conversationId: string): boolean {
+  if (freshConversationUrl(href) !== currentScope) return false;
+  const urlConv = conversationIdFromUrl(href);
+  return conversationId.startsWith("pending:") ? urlConv === null : urlConv === conversationId;
 }
 
 async function authorizeCurrentSend(): Promise<boolean> {
@@ -167,15 +223,14 @@ async function authorizeCurrentSend(): Promise<boolean> {
   const ctl = controller;
   const started = Date.now();
   const href = location.href;
-  const urlConv = conversationIdFromUrl(href);
-  if (urlConv && urlConv !== conversationId) return false;
+  if (pageInactive() || !isCurrentConversationRoute(href, conversationId)) return false;
   try {
     if (!(await heartbeatTabLock(conversationId, tabNonce))) {
       loseOwnership(conversationId);
       return false;
     }
     return (
-      !contextGuard.invalidated &&
+      !pageInactive() &&
       ctl !== null &&
       controller === ctl &&
       currentConvId === conversationId &&
@@ -189,7 +244,7 @@ async function authorizeCurrentSend(): Promise<boolean> {
 }
 
 function startController(state: RunState, settings: Settings): void {
-  if (contextGuard.invalidated) return;
+  if (pageInactive()) return;
   stopTakeoverRetry();
   startHeartbeat();
   const ctl = new RunController(state, settings, {
@@ -217,10 +272,12 @@ function startController(state: RunState, settings: Settings): void {
   controller = ctl;
   panel?.render(ctl.state);
 
+  if (resumePreparation(ctl)) return;
+
   if (state.handoffPending) {
     log.info("resuming project in a new conversation");
     setTimeout(() => {
-      if (controller === ctl && !contextGuard.invalidated) ctl.dispatch({ type: "HANDOFF_READY" });
+      if (controller === ctl && !pageInactive()) ctl.dispatch({ type: "HANDOFF_READY" });
     }, 500);
     return;
   }
@@ -228,7 +285,7 @@ function startController(state: RunState, settings: Settings): void {
   if (state.phase === "plan_ready" && state.status === "awaiting_user") {
     log.info("auto-advancing legacy plan-ready state into development");
     setTimeout(() => {
-      if (controller === ctl && !contextGuard.invalidated) {
+      if (controller === ctl && !pageInactive()) {
         ctl.dispatch({ type: "USER_START_DEVELOPMENT" });
       }
     }, 500);
@@ -238,13 +295,25 @@ function startController(state: RunState, settings: Settings): void {
   if (isActive(state)) {
     log.info("resuming active run", state.phase, state.status);
     setTimeout(() => {
-      if (controller === ctl && !contextGuard.invalidated) ctl.reconcile();
+      if (controller === ctl && !pageInactive()) ctl.reconcile();
     }, 2000);
   }
 }
 
+function resumePreparation(ctl: RunController): boolean {
+  const binding = readRollover();
+  const href = location.href;
+  if (!binding || !canRetryPreparation(binding, ctl.state, href)) return false;
+  void navigate
+    .enqueue(async () => {
+      if (ownsSourceRoute(ctl, href)) await rolloverConversation(ctl.state);
+    })
+    .catch((error) => reportAsyncFailure("handoff preparation retry failed", error));
+  return true;
+}
+
 function enterPassive(state: RunState): void {
-  if (contextGuard.invalidated) return;
+  if (pageInactive()) return;
   controller?.dispose();
   controller = null;
   stopHeartbeat();
@@ -254,13 +323,22 @@ function enterPassive(state: RunState): void {
 
 function scheduleTakeover(conversationId: string): void {
   stopTakeoverRetry();
-  if (contextGuard.invalidated) return;
-  takeoverTimer = setTimeout(() => void tryTakeover(conversationId), TAKEOVER_RETRY_MS);
+  if (pageInactive()) return;
+  takeoverTimer = setTimeout(() => {
+    takeoverTimer = undefined;
+    void navigate
+      .enqueue(() => tryTakeover(conversationId))
+      .catch((error) => reportAsyncFailure("ownership retry failed", error));
+  }, TAKEOVER_RETRY_MS);
+}
+
+function canTakeover(conversationId: string): boolean {
+  if (pageInactive() || controller || conversationId !== currentConvId) return false;
+  return isCurrentConversationRoute(location.href, conversationId);
 }
 
 async function tryTakeover(conversationId: string): Promise<void> {
-  takeoverTimer = undefined;
-  if (contextGuard.invalidated || controller || conversationId !== currentConvId) return;
+  if (!canTakeover(conversationId)) return;
 
   let acquired = false;
   try {
@@ -271,20 +349,23 @@ async function tryTakeover(conversationId: string): Promise<void> {
     }
 
     const [settings, stored] = await Promise.all([loadSettings(), loadRun(conversationId)]);
-    if (contextGuard.invalidated) return;
-    if (controller || conversationId !== currentConvId) {
+    if (!canTakeover(conversationId)) {
       await releaseOwnedLock(conversationId);
       return;
     }
 
     const state = stored ?? newRunState(conversationId, Date.now());
+    if (!validPendingHandoff(state)) {
+      await releaseOwnedLock(conversationId);
+      return;
+    }
     startController(state, settings);
     log.info("took over conversation after previous tab became inactive");
   } catch (error) {
     if (contextGuard.handle(error)) return;
     if (acquired) await releaseOwnedLock(conversationId);
     log.warn("conversation ownership retry failed", error);
-    if (!controller && conversationId === currentConvId) scheduleTakeover(conversationId);
+    if (canTakeover(conversationId)) scheduleTakeover(conversationId);
   }
 }
 
@@ -296,17 +377,41 @@ function loseOwnership(conversationId: string): void {
   enterPassive(state);
 }
 
+function validPendingHandoff(state: RunState): boolean {
+  if (!state.conversationId.startsWith("pending:")) return true;
+  const binding = readRollover();
+  if (!requiresHandoffEvidence(state) && binding?.pendingId !== state.conversationId) return true;
+  if (!binding || binding.pendingId !== state.conversationId) return false;
+  if (binding.repo !== state.repo) return false;
+  return matchesRolloverScope(binding, location.href);
+}
+
 async function initConversation(convId: string): Promise<void> {
-  if (contextGuard.invalidated) return;
+  if (pageInactive()) return;
+  const href = location.href;
   await disposeControllerPersisted();
+  if (pageInactive() || location.href !== href) return;
   stopHeartbeat();
   stopTakeoverRetry();
   currentConvId = convId;
+  currentScope = freshConversationUrl(href);
 
   const settings = await loadSettings();
   const locked = await acquireTabLock(convId, tabNonce);
-  const state = (await loadRun(convId)) ?? newRunState(convId, Date.now());
-  if (contextGuard.invalidated) return;
+  const stored = await loadRun(convId);
+  const state = stored ?? newRunState(convId, Date.now());
+  if (pageInactive() || location.href !== href) {
+    if (locked) await releaseOwnedLock(convId);
+    currentConvId = "";
+    currentScope = "";
+    return;
+  }
+  if (!validPendingHandoff(state)) {
+    if (locked) await releaseOwnedLock(convId);
+    log.warn("Pending handoff binding mismatch; automation not started.");
+    panel?.render(state, true);
+    return;
+  }
   if (!locked) {
     log.info("another tab is driving this conversation; staying passive");
     enterPassive(state);
@@ -316,21 +421,26 @@ async function initConversation(convId: string): Promise<void> {
   startController(state, settings);
 }
 
-async function leaveConversationForUtilityPage(mode: ChatGptPageMode): Promise<void> {
-  panel?.toggle(false);
+async function deactivateConversation(): Promise<void> {
   stopTakeoverRetry();
-  await disposeControllerPersisted();
   stopHeartbeat();
+  await disposeControllerPersisted();
   const previous = currentConvId;
   currentConvId = "";
+  currentScope = "";
   await releaseOwnedLock(previous);
+}
+
+async function leaveConversationForUtilityPage(mode: ChatGptPageMode): Promise<void> {
+  panel?.toggle(false);
+  await deactivateConversation();
   if (!contextGuard.invalidated) {
     log.debug(`Chat FreePT idle on expected non-composer route (${mode})`);
   }
 }
 
 async function activateComposerPage(): Promise<void> {
-  if (contextGuard.invalidated || panel) return;
+  if (pageInactive() || panel) return;
   try {
     await require_("composer", 45000, 500);
   } catch {
@@ -342,7 +452,7 @@ async function activateComposerPage(): Promise<void> {
     log.warn("composer never appeared; Chat FreePT idle (logged out or layout change?)");
     return;
   }
-  if (contextGuard.invalidated || chatGptPageMode(location.href) !== "composer" || panel) return;
+  if (pageInactive() || chatGptPageMode(location.href) !== "composer" || panel) return;
 
   panel = new Panel({
     onEvent: (event, draft) => controller?.dispatch(event, draft),
@@ -353,66 +463,76 @@ async function activateComposerPage(): Promise<void> {
     onDiagnosticsExport: () => diagnostics.exportFile(),
     onContextInvalidated: () => contextGuard.invalidate(),
   });
-  await initConversation(conversationKeyFromLocation());
+  await recoverAndInitialize();
   if (!contextGuard.invalidated) log.info("Chat FreePT ready");
+}
+
+async function recoverAndInitialize(): Promise<void> {
+  const href = location.href;
+  const binding = readRollover();
+  if (binding) {
+    const isCurrent = (): boolean => !pageInactive() && location.href === href;
+    const recovered = await recoverPreallocatedHandoff(binding, href, tabNonce, isCurrent);
+    if (recovered) clearRollover(binding.pendingId);
+  }
+  if (pageInactive() || location.href !== href) return;
+  await initConversation(conversationKeyFromLocation());
+}
+
+/** Ordinary newly created chats can retain their live controller during ID adoption. */
+async function adoptOrdinaryConversation(ctl: RunController, urlConv: string): Promise<void> {
+  const pendingId = currentConvId;
+  stopHeartbeat();
+  let migrated;
+  try {
+    migrated = await ctl.transferConversationId((snapshot) =>
+      adoptConversationOwnership(snapshot, urlConv, tabNonce),
+    );
+  } catch (error) {
+    if (contextGuard.handle(error)) return;
+    log.warn("failed to adopt permanent conversation id", error);
+    startHeartbeat();
+    return;
+  }
+
+  if (!migrated) {
+    await disposeControllerPersisted();
+    await releaseOwnedLock(pendingId);
+    if (contextGuard.invalidated) return;
+    currentConvId = urlConv;
+    const state = (await loadRun(urlConv)) ?? newRunState(urlConv, Date.now());
+    log.info("permanent conversation adoption refused; preserving pending checkpoint");
+    enterPassive(state);
+    return;
+  }
+
+  currentConvId = urlConv;
+  await ctl.flushState();
+  panel?.render(ctl.state);
+  startHeartbeat();
+  log.info("adopted conversation id", urlConv);
 }
 
 async function onComposerNavigate(href: string): Promise<void> {
   const urlConv = conversationIdFromUrl(href);
+  const sameScope = freshConversationUrl(href) === currentScope;
+  const pending = currentConvId.startsWith("pending:");
 
-  if (urlConv && currentConvId.startsWith("pending:") && controller) {
-    const pendingId = currentConvId;
-    const ctl = controller;
-    stopHeartbeat();
-
-    let migrated;
-    try {
-      migrated = await ctl.transferConversationId((snapshot) =>
-        adoptConversationOwnership(snapshot, urlConv, tabNonce),
-      );
-    } catch (error) {
-      if (contextGuard.handle(error)) return;
-      log.warn("failed to adopt permanent conversation id", error);
-      startHeartbeat();
-      return;
-    }
-
-    if (!migrated) {
-      ctl.dispose();
-      controller = null;
-      await ctl.flushState();
-      await releaseOwnedLock(pendingId);
-      if (contextGuard.invalidated) return;
-      currentConvId = urlConv;
-      const state = (await loadRun(urlConv)) ?? newRunState(urlConv, Date.now());
-      clearRollover(pendingId);
-      log.info("another tab owns the permanent conversation id; staying passive");
-      enterPassive(state);
-      return;
-    }
-
-    currentConvId = urlConv;
-    await ctl.flushState();
-    clearRollover(pendingId);
-    panel?.render(ctl.state);
-    startHeartbeat();
-    log.info("adopted conversation id", urlConv);
+  if (sameScope && (urlConv === currentConvId || (!urlConv && pending))) return;
+  const ctl = controller;
+  if (urlConv && pending && sameScope && ctl && !requiresHandoffEvidence(ctl.state)) {
+    await adoptOrdinaryConversation(ctl, urlConv);
     return;
   }
 
-  if (urlConv === currentConvId) return;
-  if (!urlConv && currentConvId.startsWith("pending:")) return;
-
-  stopTakeoverRetry();
-  await disposeControllerPersisted();
-  stopHeartbeat();
-  await releaseOwnedLock(currentConvId);
-  if (contextGuard.invalidated) return;
-  await initConversation(urlConv ?? `pending:${crypto.randomUUID()}`);
+  // Rollover destinations must prove their identity through the native handoff receipt.
+  await deactivateConversation();
+  if (pageInactive()) return;
+  if (location.href === href) await recoverAndInitialize();
 }
 
 async function onNavigate(href: string): Promise<void> {
-  if (contextGuard.invalidated) return;
+  if (pageInactive()) return;
   const mode = chatGptPageMode(href);
   if (mode !== "composer") {
     await leaveConversationForUtilityPage(mode);
@@ -425,25 +545,49 @@ async function onNavigate(href: string): Promise<void> {
   await onComposerNavigate(href);
 }
 
+const navigate = serializeNavigation(onNavigate);
+
+function startNavigation(): void {
+  stopNavigation?.();
+  stopNavigation = watchNavigation((href) => {
+    void navigate(href).catch((error) => reportAsyncFailure("navigation handling failed", error));
+  });
+}
+
+function suspendPage(): void {
+  pageEpoch += 1;
+  pageSuspended = true;
+  stopTakeoverRetry();
+  stopHeartbeat();
+  stopNavigation?.();
+  stopNavigation = undefined;
+  // Cancel live sends immediately, then flush/release after any in-flight ID transfer.
+  controller?.dispose();
+  void navigate
+    .enqueue(deactivateConversation)
+    .catch((error) => reportAsyncFailure("pagehide checkpoint failed", error));
+}
+
+function restorePage(event: PageTransitionEvent): void {
+  if (!event.persisted || !pageSuspended || contextGuard.invalidated) return;
+  const epoch = pageEpoch;
+  void navigate
+    .enqueue(async () => {
+      if (epoch !== pageEpoch || !pageSuspended || contextGuard.invalidated) return;
+      pageSuspended = false;
+      startNavigation();
+      await onNavigate(location.href);
+    })
+    .catch((error) => reportAsyncFailure("pageshow recovery failed", error));
+}
+
 function installLifecycleListeners(): void {
   chrome.runtime.onMessage.addListener((message: ContentRequest) => {
     if (message.type === "toggle-panel") panel?.toggle();
   });
-
-  window.addEventListener("pagehide", () => {
-    stopTakeoverRetry();
-    stopHeartbeat();
-    stopNavigation?.();
-    stopNavigation = undefined;
-    const conversationId = currentConvId;
-    void disposeControllerPersisted()
-      .then(() => releaseOwnedLock(conversationId))
-      .catch((error) => reportAsyncFailure("pagehide checkpoint failed", error));
-  });
-
-  stopNavigation = watchNavigation((href) => {
-    void onNavigate(href).catch((error) => reportAsyncFailure("navigation handling failed", error));
-  });
+  window.addEventListener("pagehide", suspendPage);
+  window.addEventListener("pageshow", restorePage);
+  startNavigation();
 }
 
 async function boot(): Promise<void> {
@@ -463,7 +607,7 @@ async function boot(): Promise<void> {
     log.debug(`Chat FreePT idle on expected non-composer route (${mode})`);
     return;
   }
-  await activateComposerPage();
+  await navigate(location.href);
 }
 
 void boot().catch((error) => reportAsyncFailure("Chat FreePT boot failed", error));

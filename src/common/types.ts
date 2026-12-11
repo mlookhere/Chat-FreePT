@@ -99,6 +99,8 @@ export interface RunState {
   autoSends: number;
   /** A max-length rollover is waiting to seed this new ChatGPT conversation. */
   handoffPending?: boolean;
+  /** Unique native prompt receipt, retained when the pending conversation gains a real ID. */
+  handoffReceipt?: string;
   /** Prevents replaying a rollover when an exhausted source chat is revisited. */
   handoffStarted?: boolean;
   /** Marker-recovery nudges since the last successful marker parse. Max 1. */
