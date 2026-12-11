@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import chatfreept_control as control
+import handle_pr_state as closure
 import validate_pr
 from chatfreept_checks import reconcile
 from chatfreept_contract import check_stage_entries
@@ -324,6 +326,58 @@ class ControlSyncTests(unittest.TestCase):
             control.sync_control(self.config)
             write.assert_called_once()
             self.assertEqual(write.call_args.args[1], body)
+
+
+class ClosureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = {
+            "control_number": 11,
+            "github": {"expected_owner": "owner", "expected_repository": "project"},
+            "branches": {"integration": "dev", "production": "main"},
+            "worktrees": {"branch_prefix": "work"},
+        }
+        self.event = {
+            "repository": {"full_name": "owner/project"},
+            "pull_request": {
+                "number": 191,
+                "merged": True,
+                "head": {"ref": "work/185-migrate", "sha": "a" * 40,
+                         "repo": {"full_name": "owner/project"}},
+                "base": {"ref": "dev"},
+            },
+        }
+        self.pr = {
+            "number": 191, "state": "MERGED",
+            "headRefName": "work/185-migrate", "headRefOid": "a" * 40,
+            "baseRefName": "dev", "isCrossRepository": False, "body": "Refs #185",
+        }
+
+    def test_issue_must_match_branch_and_reference(self) -> None:
+        self.assertEqual(closure.issue_from_pr(self.pr, self.config), 185)
+        for body in ("Refs #11", "Refs #186", "Refs #185 and Refs #186", ""):
+            with self.subTest(body=body):
+                self.assertIsNone(closure.issue_from_pr({**self.pr, "body": body}, self.config))
+
+    def test_only_integration_branch_can_reference_release_issue(self) -> None:
+        release = {**self.pr, "baseRefName": "main", "body": "Refs #187"}
+        self.assertIsNone(closure.issue_from_pr(release, self.config))
+        self.assertEqual(closure.issue_from_pr({**release, "headRefName": "dev"}, self.config), 187)
+
+    def test_live_closure_matches_event_identity(self) -> None:
+        with patch.object(closure, "gh", return_value=json.dumps(self.pr)):
+            self.assertEqual(closure.current_closed_pr(self.event, self.config), self.pr)
+
+    def test_stale_closure_cannot_change_issue(self) -> None:
+        for change in ({"state": "OPEN"}, {"headRefOid": "b" * 40}, {"isCrossRepository": True}):
+            with self.subTest(change=change):
+                with patch.object(closure, "gh", return_value=json.dumps({**self.pr, **change})):
+                    self.assertIsNone(closure.current_closed_pr(self.event, self.config))
+
+    def test_foreign_closure_does_not_read_or_write(self) -> None:
+        self.event["pull_request"]["head"]["repo"]["full_name"] = "other/project"
+        with patch.object(closure, "gh") as query:
+            self.assertIsNone(closure.current_closed_pr(self.event, self.config))
+            query.assert_not_called()
 
 
 if __name__ == "__main__":
