@@ -191,6 +191,7 @@ export class RunController {
     const { state, effects } = reduce(this.state, effectiveEvent, this.settings);
     if (state === this.state) return;
     this.state = state;
+    if (event.type === "USER_PAUSE") this.clearReloadRecoveryTimer();
     if (state.status === "inserting" && previous.status !== "inserting") {
       this.submissionEpoch += 1;
     }
@@ -498,13 +499,16 @@ export class RunController {
     if (
       this.disposed ||
       (this.state.status !== "paused" && this.state.status !== "streaming") ||
-      this.state.lastLifecycleSignal !== "generation-interrupted" ||
-      this.replyBusy()
+      this.state.lastLifecycleSignal !== "generation-interrupted"
     ) {
       return;
     }
 
     if (this.detectMaxLength()) return;
+    if (this.replyBusy()) {
+      this.scheduleInterruptedRecovery();
+      return;
+    }
 
     const role = lastMessageRole();
     const assistant = role === "assistant" ? lastAssistantMessage() : null;

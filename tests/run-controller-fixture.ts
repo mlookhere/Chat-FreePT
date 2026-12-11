@@ -200,6 +200,7 @@ beforeEach(() => {
   mocks.healthCheck.mockReset().mockReturnValue({ missing: [], degraded: [] });
   mocks.queryGuideTarget.mockReset().mockReturnValue(null);
   mocks.scanPageSignals.mockReset().mockReturnValue(null);
+  mocks.completedCheckpoint.mockReset().mockReturnValue(null);
   mocks.lastAssistantMessage.mockReset().mockReturnValue(null);
   mocks.lastBoundUserMessage.mockReset().mockReturnValue(null);
   mocks.lastUserMessageText.mockReset().mockReturnValue(null);

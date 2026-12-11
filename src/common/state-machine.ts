@@ -439,10 +439,13 @@ function startDevelopment(ctx: ReduceContext): boolean {
 }
 
 function pauseRun(ctx: ReduceContext): boolean {
-  if (ctx.state.status === "paused") return false;
-  if (ctx.state.status === "inserting") restorePendingQueue(ctx.state);
-  ctx.state.status = "paused";
-  ctx.state.pauseReason = "Paused by you";
+  const state = ctx.state;
+  const interrupted = state.lastLifecycleSignal === "generation-interrupted";
+  if (state.status === "paused" && !interrupted) return false;
+  if (state.status === "inserting") restorePendingQueue(state);
+  if (interrupted) delete state.lastLifecycleSignal;
+  state.status = "paused";
+  state.pauseReason = "Paused by you";
   note(ctx, "info", "Paused");
   ctx.effects.push({ do: "badge", text: "II" });
   return true;

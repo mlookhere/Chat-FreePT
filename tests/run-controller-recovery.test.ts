@@ -695,6 +695,50 @@ describe("RunController interrupted network lifecycle", () => {
   });
 });
 
+describe("RunController deferred interruption recovery", () => {
+  it("rechecks a transient interruption until tool activity clears, then sends once", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    mocks.toolCallIndicatorVisible.mockReturnValue(true);
+    emitChatState({ version: 1, event: "generation-aborted", reason: "AbortError" });
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(controller.state.status).toBe("paused");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    mocks.toolCallIndicatorVisible.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(controller.state.status).toBe("streaming");
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("persists an explicit pause and cancels automatic interruption recovery", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    mocks.toolCallIndicatorVisible.mockReturnValue(true);
+    emitChatState({ version: 1, event: "generation-aborted", reason: "AbortError" });
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    controller.dispatch({ type: "USER_PAUSE" });
+    expect(controller.state.pauseReason).toBe("Paused by you");
+    expect(controller.state.lastLifecycleSignal).not.toBe("generation-interrupted");
+    const saved = controller.state;
+    controller.dispose();
+
+    mocks.toolCallIndicatorVisible.mockReturnValue(false);
+    const restored = makeController(saved);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(restored.state.status).toBe("paused");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    restored.dispose();
+  });
+});
+
 describe("RunController manual network lifecycle", () => {
   it("resumes a manual user turn from awaiting_user using the network start signal", () => {
     let state = streamingState();
