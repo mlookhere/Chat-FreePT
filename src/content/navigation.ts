@@ -1,11 +1,13 @@
 const CONV_RE = /\/c\/([0-9a-f-]{20,})/i;
 const POLL_MS = 500;
 
-/** Start a fresh conversation in the same custom GPT, when the old conversation is full. */
+/** Start a fresh conversation in the same Project or custom GPT. */
 export function freshConversationUrl(href: string): string {
   const url = new URL(href);
-  const customGpt = /^\/g\/([^/?#]+)\/c\//.exec(url.pathname);
-  return `${url.origin}${customGpt ? `/g/${customGpt[1]}` : "/"}`;
+  const scope = /^\/g\/([^/]+)(?:\/|$)/.exec(url.pathname)?.[1];
+  if (!scope) return `${url.origin}/`;
+  const suffix = scope.startsWith("g-p-") ? "/project" : "";
+  return `${url.origin}/g/${scope}${suffix}`;
 }
 
 export function conversationIdFromUrl(href: string): string | null {
