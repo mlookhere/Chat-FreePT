@@ -9,6 +9,11 @@ import type { RunState } from "../common/types";
 import { conversationIdFromUrl, matchesRolloverScope, type RolloverBinding } from "./navigation";
 import { lastBoundUserMessage } from "./transcript";
 
+/** A rollover must use receipt-based recovery, not ordinary new-chat ID adoption. */
+export function requiresHandoffEvidence(state: RunState): boolean {
+  return Boolean(state.handoffPending || state.handoffReceipt || state.handoffStarted);
+}
+
 /** A unique, bound native user turn is positive evidence that the handoff was already sent. */
 export function observedHandoff(
   state: RunState,

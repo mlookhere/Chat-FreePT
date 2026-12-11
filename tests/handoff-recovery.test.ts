@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHandoffPrompt } from "../src/common/prompts";
 import { newRunState, prepareConversationHandoff } from "../src/common/state-machine";
 import { loadRun, saveRun } from "../src/common/storage";
-import { observedHandoff, recoverPreallocatedHandoff } from "../src/content/handoff-recovery";
+import {
+  observedHandoff,
+  recoverPreallocatedHandoff,
+  requiresHandoffEvidence,
+} from "../src/content/handoff-recovery";
 import { installChromeMock } from "./chrome-mock";
 
 const binding = {
@@ -19,6 +23,15 @@ const source = {
 const pending = prepareConversationHandoff(source, binding.pendingId, 2);
 
 describe("preallocated handoff evidence", () => {
+  it("requires evidence throughout the rollover lifecycle, including legacy checkpoints", () => {
+    expect(requiresHandoffEvidence(newRunState("pending:ordinary", 1))).toBe(false);
+    expect(requiresHandoffEvidence(pending)).toBe(true);
+    expect(requiresHandoffEvidence({ ...pending, handoffPending: false })).toBe(true);
+    expect(requiresHandoffEvidence({ ...pending, handoffReceipt: undefined })).toBe(true);
+    const legacy = { ...newRunState("pending:legacy", 1), handoffStarted: true };
+    expect(requiresHandoffEvidence(legacy)).toBe(true);
+  });
+
   it("attaches to a submitted handoff instead of sending the seed again", () => {
     const prompt = buildHandoffPrompt(pending).trim();
     expect(prompt).toContain(binding.pendingId);
@@ -89,6 +102,13 @@ describe("preallocated handoff storage and transcript integration", () => {
     expect(await recoverPreallocatedHandoff(scoped, location.href, "tab-a")).toBe(false);
     expect(await loadRun(destination)).toEqual(existing);
     expect(await loadRun(binding.pendingId)).not.toBeNull();
+  });
+
+  it("never adopts an unrelated user turn in the same scope", async () => {
+    mountUser(destination, "unrelated conversation");
+    expect(await recoverPreallocatedHandoff(scoped, location.href, "tab-a")).toBe(false);
+    expect(await loadRun(binding.pendingId)).not.toBeNull();
+    expect(await loadRun(destination)).toBeNull();
   });
 
   it("abandons hydration when navigation changes", async () => {

@@ -16,7 +16,7 @@ import type { ContentRequest } from "../common/types";
 import { ensureChatStateBridge } from "./chat-state";
 import { DiagnosticsRecorder } from "./diagnostics";
 import { createExtensionContextGuard } from "./extension-context";
-import { recoverPreallocatedHandoff } from "./handoff-recovery";
+import { recoverPreallocatedHandoff, requiresHandoffEvidence } from "./handoff-recovery";
 import {
   conversationIdFromUrl,
   freshConversationUrl,
@@ -330,7 +330,7 @@ function loseOwnership(conversationId: string): void {
 function validPendingHandoff(state: RunState): boolean {
   if (!state.conversationId.startsWith("pending:")) return true;
   const binding = readRollover();
-  if (!state.handoffPending && binding?.pendingId !== state.conversationId) return true;
+  if (!requiresHandoffEvidence(state) && binding?.pendingId !== state.conversationId) return true;
   if (!binding || binding.pendingId !== state.conversationId) return false;
   if (binding.repo !== state.repo) return false;
   return matchesRolloverScope(binding, location.href);
@@ -421,52 +421,53 @@ async function recoverAndInitialize(): Promise<void> {
   await initConversation(conversationKeyFromLocation());
 }
 
+/** Ordinary newly created chats can retain their live controller during ID adoption. */
+async function adoptOrdinaryConversation(ctl: RunController, urlConv: string): Promise<void> {
+  const pendingId = currentConvId;
+  stopHeartbeat();
+  let migrated;
+  try {
+    migrated = await ctl.transferConversationId((snapshot) =>
+      adoptConversationOwnership(snapshot, urlConv, tabNonce),
+    );
+  } catch (error) {
+    if (contextGuard.handle(error)) return;
+    log.warn("failed to adopt permanent conversation id", error);
+    startHeartbeat();
+    return;
+  }
+
+  if (!migrated) {
+    await disposeControllerPersisted();
+    await releaseOwnedLock(pendingId);
+    if (contextGuard.invalidated) return;
+    currentConvId = urlConv;
+    const state = (await loadRun(urlConv)) ?? newRunState(urlConv, Date.now());
+    log.info("permanent conversation adoption refused; preserving pending checkpoint");
+    enterPassive(state);
+    return;
+  }
+
+  currentConvId = urlConv;
+  await ctl.flushState();
+  panel?.render(ctl.state);
+  startHeartbeat();
+  log.info("adopted conversation id", urlConv);
+}
+
 async function onComposerNavigate(href: string): Promise<void> {
   const urlConv = conversationIdFromUrl(href);
   const sameScope = freshConversationUrl(href) === currentScope;
   const pending = currentConvId.startsWith("pending:");
 
-  if (urlConv && pending && sameScope && controller) {
-    const pendingId = currentConvId;
-    const ctl = controller;
-    stopHeartbeat();
-
-    let migrated;
-    try {
-      migrated = await ctl.transferConversationId((snapshot) =>
-        adoptConversationOwnership(snapshot, urlConv, tabNonce),
-      );
-    } catch (error) {
-      if (contextGuard.handle(error)) return;
-      log.warn("failed to adopt permanent conversation id", error);
-      startHeartbeat();
-      return;
-    }
-
-    if (!migrated) {
-      ctl.dispose();
-      controller = null;
-      await ctl.flushState();
-      await releaseOwnedLock(pendingId);
-      if (contextGuard.invalidated) return;
-      currentConvId = urlConv;
-      const state = (await loadRun(urlConv)) ?? newRunState(urlConv, Date.now());
-      log.info("permanent conversation adoption refused; preserving pending checkpoint");
-      enterPassive(state);
-      return;
-    }
-
-    currentConvId = urlConv;
-    await ctl.flushState();
-    clearRollover(pendingId);
-    panel?.render(ctl.state);
-    startHeartbeat();
-    log.info("adopted conversation id", urlConv);
+  if (sameScope && (urlConv === currentConvId || (!urlConv && pending))) return;
+  const ctl = controller;
+  if (urlConv && pending && sameScope && ctl && !requiresHandoffEvidence(ctl.state)) {
+    await adoptOrdinaryConversation(ctl, urlConv);
     return;
   }
 
-  if (sameScope && (urlConv === currentConvId || (!urlConv && pending))) return;
-
+  // Rollover destinations must prove their identity through the native handoff receipt.
   stopTakeoverRetry();
   await disposeControllerPersisted();
   stopHeartbeat();
