@@ -250,7 +250,9 @@ describe("RunController network lifecycle", () => {
     expect(controller.state.phase).toBe("testing");
     controller.dispose();
   });
+});
 
+describe("RunController network completion reconciliation", () => {
   it("ignores completion and abort events from a superseded network request", () => {
     const controller = makeController(streamingState());
     emitChatState({ version: 1, event: "generation-start", requestId: "older" });

@@ -178,15 +178,7 @@ export class RunController {
 
   dispatch(event: MachineEvent, draft?: NativeDraft): Promise<boolean> | undefined {
     if (this.disposed) return;
-    if (
-      (event.type === "USER_RESOLVE_QUEUE" ||
-        event.type === "REPLY_COMPLETE" ||
-        event.type === "COOLDOWN_ELAPSED" ||
-        event.type === "RECOVERY_CONTINUE") &&
-      this.replyBusy()
-    ) {
-      return;
-    }
+    if (this.deferWhileBusy(event)) return;
     if (event.type === "REPLY_COMPLETE") this.reconcileQueueDelivery();
     let effectiveEvent: MachineEvent = event;
     if (event.type === "USER_RESUME") {
@@ -318,6 +310,18 @@ export class RunController {
 
   private isInsertionOvertaken(): boolean {
     return this.state.status === "inserting" && this.watcher.isStreaming();
+  }
+
+  private deferWhileBusy(event: MachineEvent): boolean {
+    switch (event.type) {
+      case "USER_RESOLVE_QUEUE":
+      case "REPLY_COMPLETE":
+      case "COOLDOWN_ELAPSED":
+      case "RECOVERY_CONTINUE":
+        return this.replyBusy();
+      default:
+        return false;
+    }
   }
 
   private replyBusy(): boolean {
