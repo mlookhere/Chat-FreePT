@@ -203,6 +203,54 @@ describe("RunController concurrent native generation", () => {
 });
 
 describe("RunController network lifecycle", () => {
+  it("blocks DOM completion throughout a known network request", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    emitChatState({ version: 1, event: "generation-start", requestId: "active-tool" });
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    mocks.lastAssistantMessage.mockReturnValue({
+      key: "message:partial",
+      text: "CHATFREEPT_STATUS: Continue",
+    });
+    watcher().callbacks.onComplete("CHATFREEPT_STATUS: Continue");
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(controller.state.status).toBe("streaming");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    emitChatState({
+      version: 1,
+      event: "generation-complete",
+      requestId: "active-tool",
+      marker: { status: "CONTINUE", version: 1, text: "CHATFREEPT_STATUS: Continue" },
+    });
+    expect(controller.state.status).toBe("cooldown");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("defers a network marker until the visible tool finishes", async () => {
+    vi.useFakeTimers();
+    const controller = makeController(streamingState());
+    mocks.toolCallIndicatorVisible.mockReturnValue(true);
+    emitChatState({ version: 1, event: "generation-start", requestId: "tool" });
+    emitChatState({
+      version: 1,
+      event: "generation-complete",
+      requestId: "tool",
+      marker: { status: "TESTING", version: 1, text: "CHATFREEPT_STATUS: Testing" },
+    });
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(controller.state.status).toBe("streaming");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    mocks.toolCallIndicatorVisible.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(controller.state.status).toBe("awaiting_user");
+    expect(controller.state.phase).toBe("testing");
+    controller.dispose();
+  });
+
   it("ignores completion and abort events from a superseded network request", () => {
     const controller = makeController(streamingState());
     emitChatState({ version: 1, event: "generation-start", requestId: "older" });

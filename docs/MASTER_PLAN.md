@@ -18,6 +18,8 @@ Every implementation PR must pass PR metadata, Fast deterministic gates, PR test
 
 ## 1. Establish a green source-built native integration baseline — #165
 
+Priority clarification (2026-12-10): the autonomous turn lifecycle is the foundation. Distinguish native generation, MCP execution and independently running GitHub Actions. Known active work must block automatic submission; CI may continue independently across turns. Reuse the current controller, durable checkpoints and existing branch. Keep all deterministic merge and release gates unchanged. Add regression coverage for network/DOM disagreement, tool activity, duplicate completion and delayed recovery before expanding scope.
+
 State: in progress; PR #184, existing branch. Reuse already integrated safe staged composer (#176/#177), pane isolation (#178/#179) and companion surface (#180/#181).
 
 Acceptance:

@@ -54,6 +54,7 @@ export class RunController {
   private networkSettleTimer: ReturnType<typeof setTimeout> | undefined;
   private reloadRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
   private networkCompletedCurrentTurn = false;
+  private networkActive = false;
   private networkRequestId: string | undefined;
   private readonly unsubscribeChatState: () => void;
   private lastSignal: string | null = null;
@@ -177,7 +178,15 @@ export class RunController {
 
   dispatch(event: MachineEvent, draft?: NativeDraft): Promise<boolean> | undefined {
     if (this.disposed) return;
-    if (event.type === "USER_RESOLVE_QUEUE" && this.watcher.isStreaming()) return;
+    if (
+      (event.type === "USER_RESOLVE_QUEUE" ||
+        event.type === "REPLY_COMPLETE" ||
+        event.type === "COOLDOWN_ELAPSED" ||
+        event.type === "RECOVERY_CONTINUE") &&
+      this.replyBusy()
+    ) {
+      return;
+    }
     if (event.type === "REPLY_COMPLETE") this.reconcileQueueDelivery();
     let effectiveEvent: MachineEvent = event;
     if (event.type === "USER_RESUME") {
@@ -276,12 +285,15 @@ export class RunController {
     switch (event.event) {
       case "generation-start":
         this.networkRequestId = event.requestId;
+        this.networkActive = true;
         this.onGenerationStart();
         return;
       case "generation-interrupted":
+        this.networkActive = false;
         this.onGenerationInterrupted();
         return;
       case "generation-complete":
+        this.networkActive = false;
         this.onGenerationComplete(event);
         return;
       case "stream-status":
@@ -290,6 +302,7 @@ export class RunController {
         }
         return;
       case "generation-aborted":
+        this.networkActive = false;
         this.onGenerationAborted(event);
         return;
     }
@@ -305,6 +318,10 @@ export class RunController {
 
   private isInsertionOvertaken(): boolean {
     return this.state.status === "inserting" && this.watcher.isStreaming();
+  }
+
+  private replyBusy(): boolean {
+    return this.networkActive || this.watcher.isStreaming() || toolCallIndicatorVisible();
   }
 
   private isReplyInProgress(): boolean {
@@ -352,6 +369,10 @@ export class RunController {
   private onGenerationComplete(event: ChatStateEvent): void {
     this.clearNetworkSettleTimer();
     if (this.detectMaxLength() || !this.isReplyInProgress()) return;
+    if (this.replyBusy()) {
+      this.scheduleNetworkSettleFallback(event.requestId ?? "complete", event);
+      return;
+    }
     const markerText = event.marker?.text ?? "";
     const marker = parseMarker(markerText);
     if (!marker) {
@@ -377,22 +398,26 @@ export class RunController {
     this.scheduleInterruptedRecovery();
   }
 
-  private scheduleNetworkSettleFallback(requestId: string): void {
+  private scheduleNetworkSettleFallback(requestId: string, event?: ChatStateEvent): void {
     if (this.networkSettleTimer !== undefined) return;
     const epoch = this.submissionEpoch;
     this.networkSettleTimer = setTimeout(
       () => {
         this.networkSettleTimer = undefined;
-        if (epoch === this.submissionEpoch) this.settleNetworkFallback(requestId);
+        if (epoch === this.submissionEpoch) this.settleNetworkFallback(requestId, event);
       },
       Math.max(this.settings.quietMs, 1500),
     );
   }
 
-  private settleNetworkFallback(requestId: string): void {
+  private settleNetworkFallback(requestId: string, event?: ChatStateEvent): void {
     if (this.disposed || !this.isReplyInProgress() || this.detectMaxLength()) return;
-    if (this.watcher.isStreaming() || toolCallIndicatorVisible()) {
-      this.scheduleNetworkSettleFallback(requestId);
+    if (this.replyBusy()) {
+      this.scheduleNetworkSettleFallback(requestId, event);
+      return;
+    }
+    if (event) {
+      this.onGenerationComplete(event);
       return;
     }
     this.reconcileLiveState(Date.now());
@@ -436,8 +461,7 @@ export class RunController {
       this.disposed ||
       (this.state.status !== "paused" && this.state.status !== "streaming") ||
       this.state.lastLifecycleSignal !== "generation-interrupted" ||
-      this.watcher.isStreaming() ||
-      toolCallIndicatorVisible()
+      this.replyBusy()
     ) {
       return;
     }
@@ -571,7 +595,7 @@ export class RunController {
       this.resetObservedAssistant();
       return;
     }
-    if (this.watcher.isStreaming()) {
+    if (this.replyBusy()) {
       this.resetObservedAssistant();
       if (this.isReplyInProgress()) this.dispatch({ type: "STREAM_STARTED" });
       return;
@@ -630,8 +654,7 @@ export class RunController {
       return;
     }
 
-    const quietMs = toolCallIndicatorVisible() ? this.settings.toolQuietMs : this.settings.quietMs;
-    if (now - this.observedAssistantSince >= quietMs) {
+    if (now - this.observedAssistantSince >= this.settings.quietMs) {
       this.resetObservedAssistant();
       this.dispatch({
         type: "REPLY_COMPLETE",
@@ -788,6 +811,10 @@ export class RunController {
     if (this.detectMaxLength()) return;
     if (!(await this.composerAvailable(epoch))) return;
     if (this.insertionCancelled(epoch) || this.detectMaxLength()) return;
+    if (this.replyBusy()) {
+      this.dispatch({ type: "USER_PAUSE" });
+      return;
+    }
     if (!this.releasePlanDraft(kind, draft)) return;
     const prompt = this.buildPrompt(kind, text);
     if (!(await this.composerDraftSafe(kind, prompt, epoch))) return;
@@ -890,6 +917,10 @@ export class RunController {
   private async sendInsertedPrompt(prompt: string, kind: PromptKind, epoch: number): Promise<void> {
     if (!(await this.readyToSubmit(kind, epoch))) return;
     if (this.detectMaxLength()) return;
+    if (this.replyBusy()) {
+      this.dispatch({ type: "USER_PAUSE" });
+      return;
+    }
     this.watcher.expectReply();
     const reservation = this.state.pendingQueuedUserText;
     const obsolete = (): boolean => this.disposed || epoch !== this.submissionEpoch;
