@@ -10,6 +10,7 @@ import {
   loadSettings,
   releaseTabLock,
   saveRun,
+  saveOwnedRun,
 } from "../common/storage";
 import type { RunState, Settings } from "../common/types";
 import type { ContentRequest } from "../common/types";
@@ -156,6 +157,28 @@ async function rolloverConversation(state: RunState): Promise<void> {
   }
 }
 
+async function authorizeCurrentSend(): Promise<boolean> {
+  const conversationId = currentConvId;
+  const ctl = controller;
+  const started = Date.now();
+  try {
+    if (!(await heartbeatTabLock(conversationId, tabNonce))) {
+      loseOwnership(conversationId);
+      return false;
+    }
+    return (
+      !contextGuard.invalidated &&
+      ctl !== null &&
+      controller === ctl &&
+      currentConvId === conversationId &&
+      Date.now() - started < HEARTBEAT_MS
+    );
+  } catch (error) {
+    reportAsyncFailure("send ownership check failed", error);
+    return false;
+  }
+}
+
 function startController(state: RunState, settings: Settings): void {
   if (contextGuard.invalidated) return;
   stopTakeoverRetry();
@@ -171,6 +194,12 @@ function startController(state: RunState, settings: Settings): void {
     onConversationHandoff: (handoffState) => rolloverConversation(handoffState),
     onContextInvalidated: () => contextGuard.invalidate(),
     onDiagnosticEvent: (event) => diagnostics.recordControllerEvent(event),
+    saveSnapshot: async (snapshot) => {
+      if (await saveOwnedRun(snapshot, tabNonce)) return;
+      loseOwnership(snapshot.conversationId);
+      throw new Error("conversation ownership lost; snapshot not saved");
+    },
+    authorizeSend: authorizeCurrentSend,
     withComposerAccess: async (task) => {
       if (panel) return panel.withNativeComposerAccess(task);
       return task();
@@ -265,8 +294,8 @@ async function initConversation(convId: string): Promise<void> {
   currentConvId = convId;
 
   const settings = await loadSettings();
-  const state = (await loadRun(convId)) ?? newRunState(convId, Date.now());
   const locked = await acquireTabLock(convId, tabNonce);
+  const state = (await loadRun(convId)) ?? newRunState(convId, Date.now());
   if (contextGuard.invalidated) return;
   if (!locked) {
     log.info("another tab is driving this conversation; staying passive");

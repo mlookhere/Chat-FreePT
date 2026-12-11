@@ -83,7 +83,8 @@ export async function handleStorageRequest(
 
 interface TabLockRequest {
   type: "cfpt-tab-lock";
-  operation: "acquire" | "heartbeat" | "release";
+  operation: "acquire" | "heartbeat" | "release" | "save";
+  snapshot?: { v: number; conversationId: string };
   conversationId: string;
   nonce: string;
 }
@@ -109,13 +110,16 @@ function validTabLockRequest(value: unknown, senderUrl: string): value is TabLoc
     request.type === "cfpt-tab-lock" &&
     (request.operation === "acquire" ||
       request.operation === "heartbeat" ||
-      request.operation === "release") &&
+      request.operation === "release" ||
+      request.operation === "save") &&
     typeof request.conversationId === "string" &&
     request.conversationId.length > 0 &&
     request.conversationId.length <= 200 &&
     typeof request.nonce === "string" &&
     request.nonce.length > 0 &&
-    request.nonce.length <= 100
+    request.nonce.length <= 100 &&
+    (request.operation !== "save" ||
+      (request.snapshot?.v === 1 && request.snapshot.conversationId === request.conversationId))
   );
 }
 
@@ -149,8 +153,12 @@ async function applyTabLock(request: TabLockRequest): Promise<boolean> {
     if (owned) await store.remove(key);
     return false;
   }
-  if (request.operation === "heartbeat" && !owned) return false;
+  if (request.operation !== "acquire" && !owned) return false;
   if (lock && !owned && Date.now() - lock.at < LOCK_STALE_MS) return false;
-  await store.set({ [key]: { nonce: request.nonce, at: Date.now() } satisfies TabLock });
+  const updates: Record<string, unknown> = {
+    [key]: { nonce: request.nonce, at: Date.now() } satisfies TabLock,
+  };
+  if (request.operation === "save") updates[`cfpt:run:${request.conversationId}`] = request.snapshot;
+  await store.set(updates);
   return true;
 }

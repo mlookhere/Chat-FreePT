@@ -177,6 +177,16 @@ describe("send safety", () => {
     expect(editor.textContent).toBe("my draft");
   });
 
+  it("does not submit when ownership is denied at the native send boundary", async () => {
+    const { editor, button } = mountSend();
+    const click = vi.fn();
+    button.addEventListener("click", click);
+    const result = await clickSend("continue", () => false, () => false, async () => false);
+    expect(result.ok).toBe(false);
+    expect(click).not.toHaveBeenCalled();
+    expect(editor.textContent).toBe("continue");
+  });
+
   it("uses a native non-submit Send button when present", async () => {
     const { editor, button } = mountSend();
     button.addEventListener("click", () => {

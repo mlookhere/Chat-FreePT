@@ -298,6 +298,20 @@ describe("tab lock", () => {
   });
 });
 
+describe("owned snapshots", () => {
+  it("rejects stale writes after takeover and preserves the new owner's state", async () => {
+    const initial = newRunState("c1", 1);
+    await storage.acquireTabLock("c1", "tab-a");
+    expect(await storage.saveOwnedRun(initial, "tab-a")).toBe(true);
+    stores.local["cfpt:lock:c1"] = { nonce: "tab-a", at: Date.now() - 60_000 };
+    await storage.acquireTabLock("c1", "tab-b");
+    const latest = { ...initial, idea: "new owner" };
+    expect(await storage.saveOwnedRun(latest, "tab-b")).toBe(true);
+    expect(await storage.saveOwnedRun(initial, "tab-a")).toBe(false);
+    expect(await storage.loadRun("c1")).toEqual(latest);
+  });
+});
+
 describe("conversation ownership", () => {
   it("moves the run, repository lock, and driver lock to the permanent id", async () => {
     const state = { ...newRunState("pending:abc", 1), repo: "owner/project" };

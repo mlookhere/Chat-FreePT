@@ -330,12 +330,16 @@ export async function clickSend(
   prompt: string,
   isStreaming: () => boolean,
   isCancelled: () => boolean = NEVER_CANCEL,
+  authorizeSend: () => Promise<boolean> = async () => true,
 ): Promise<SendResult> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     const btn = await waitFor(sendButtonReady, 8000, 150, isCancelled);
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (!btn) return { ok: false, error: "send button never became ready" };
+    if (!(await authorizeSend()) || isCancelled()) {
+      return { ok: false, error: "send ownership unavailable" };
+    }
     if (sendButtonReady() !== btn) return { ok: false, error: "send button changed" };
     const editor = query("composer");
     if (!editor || !composerMatchesPrompt(prompt)) {

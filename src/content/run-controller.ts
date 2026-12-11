@@ -68,6 +68,8 @@ export class RunController {
   private readonly onContextInvalidated: () => void;
   private readonly onDiagnosticEvent: (event: ControllerDiagnosticEvent) => void;
   private readonly withComposerAccess: (task: () => Promise<void>) => Promise<void>;
+  private readonly saveSnapshot: (state: RunState) => Promise<void>;
+  private readonly authorizeSend: () => Promise<boolean>;
   private persistQueue: Promise<boolean> = Promise.resolve(true);
   private disposed = false;
   private submissionEpoch = 0;
@@ -82,6 +84,8 @@ export class RunController {
       onContextInvalidated?: () => void;
       onDiagnosticEvent?: (event: ControllerDiagnosticEvent) => void;
       withComposerAccess?: (task: () => Promise<void>) => Promise<void>;
+      saveSnapshot?: (state: RunState) => Promise<void>;
+      authorizeSend?: () => Promise<boolean>;
     },
   ) {
     this.state = initial;
@@ -92,6 +96,8 @@ export class RunController {
     this.onContextInvalidated = hooks.onContextInvalidated ?? (() => undefined);
     this.onDiagnosticEvent = hooks.onDiagnosticEvent ?? (() => undefined);
     this.withComposerAccess = hooks.withComposerAccess ?? (async (task) => task());
+    this.saveSnapshot = hooks.saveSnapshot ?? saveRun;
+    this.authorizeSend = hooks.authorizeSend ?? (async () => true);
     this.watcher = new StreamWatcher(
       {
         onStart: () => {
@@ -170,10 +176,10 @@ export class RunController {
 
   private async writeSnapshot(state: RunState, retry: boolean): Promise<void> {
     try {
-      await saveRun(state);
+      await this.saveSnapshot(state);
     } catch (error) {
       if (!retry || this.disposed || isExtensionContextInvalidated(error)) throw error;
-      await saveRun(state);
+      await this.saveSnapshot(state);
     }
   }
 
@@ -975,7 +981,12 @@ export class RunController {
     const reservation = this.state.pendingQueuedUserText;
     const obsolete = (): boolean => this.disposed || epoch !== this.submissionEpoch;
     const cancelled = (): boolean => obsolete() || !this.isReplyInProgress();
-    const sent = await clickSend(prompt, () => this.watcher.isStreaming(), cancelled);
+    const sent = await clickSend(
+      prompt,
+      () => this.watcher.isStreaming(),
+      cancelled,
+      this.authorizeSend,
+    );
     if (obsolete()) return;
     if (cancelled()) {
       if (sent.ok && this.state.pendingQueuedUserText) this.dispatch({ type: "SEND_OK" });

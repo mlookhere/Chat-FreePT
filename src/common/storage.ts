@@ -85,20 +85,27 @@ export async function deleteRun(conversationId: string): Promise<void> {
 }
 
 async function requestTabLock(
-  operation: "acquire" | "heartbeat" | "release",
+  operation: "acquire" | "heartbeat" | "release" | "save",
   conversationId: string,
   nonce: string,
+  snapshot?: RunState,
 ): Promise<boolean> {
   const response = (await chrome.runtime.sendMessage({
     type: "cfpt-tab-lock",
     operation,
     conversationId,
     nonce,
+    ...(snapshot ? { snapshot } : {}),
   })) as { ok?: boolean; owned?: boolean; error?: string } | undefined;
   if (!response?.ok || typeof response.owned !== "boolean") {
     throw new Error(`FreePT tab lock service unavailable (${response?.error ?? "no response"})`);
   }
   return response.owned;
+}
+
+/** Save and renew ownership in the same serialized worker operation. */
+export function saveOwnedRun(state: RunState, nonce: string): Promise<boolean> {
+  return requestTabLock("save", state.conversationId, nonce, normalizeRunRepositoryState(state));
 }
 
 export function acquireTabLock(conversationId: string, nonce: string): Promise<boolean> {
