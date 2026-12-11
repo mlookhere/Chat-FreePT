@@ -173,15 +173,19 @@ async function rolloverConversation(state: RunState): Promise<void> {
     if (!ownsSourceRoute(ctl, sourceUrl)) return;
     const nextConversationId = `pending:${crypto.randomUUID()}`;
     const nextState = prepareConversationHandoff(ctl.state, nextConversationId, Date.now());
-    if (!(await saveOwnedHandoff(sourceConversationId, nextState, tabNonce))) return;
-    if (!ownsSourceRoute(ctl, sourceUrl)) return;
     const binding: RolloverBinding = {
       pendingId: nextConversationId,
       sourceId: sourceConversationId,
       scope: freshConversationUrl(sourceUrl),
       repo: state.repo,
     };
+    // Record the destination pointer before the asynchronous checkpoint write.
     if (!rememberRollover(binding)) return;
+    if (!(await saveOwnedHandoff(sourceConversationId, nextState, tabNonce))) {
+      clearRollover(binding.pendingId);
+      return;
+    }
+    if (!ownsSourceRoute(ctl, sourceUrl)) return;
     ctl.dispose();
     controller = null;
     stopHeartbeat();
@@ -300,9 +304,13 @@ function scheduleTakeover(conversationId: string): void {
   }, TAKEOVER_RETRY_MS);
 }
 
+function canTakeover(conversationId: string): boolean {
+  if (pageInactive() || controller || conversationId !== currentConvId) return false;
+  return isCurrentConversationRoute(location.href, conversationId);
+}
+
 async function tryTakeover(conversationId: string): Promise<void> {
-  if (pageInactive() || controller || conversationId !== currentConvId) return;
-  if (!isCurrentConversationRoute(location.href, conversationId)) return;
+  if (!canTakeover(conversationId)) return;
 
   let acquired = false;
   try {
@@ -313,11 +321,7 @@ async function tryTakeover(conversationId: string): Promise<void> {
     }
 
     const [settings, stored] = await Promise.all([loadSettings(), loadRun(conversationId)]);
-    if (pageInactive() || !isCurrentConversationRoute(location.href, conversationId)) {
-      await releaseOwnedLock(conversationId);
-      return;
-    }
-    if (controller || conversationId !== currentConvId) {
+    if (!canTakeover(conversationId)) {
       await releaseOwnedLock(conversationId);
       return;
     }
@@ -333,7 +337,7 @@ async function tryTakeover(conversationId: string): Promise<void> {
     if (contextGuard.handle(error)) return;
     if (acquired) await releaseOwnedLock(conversationId);
     log.warn("conversation ownership retry failed", error);
-    if (!controller && conversationId === currentConvId) scheduleTakeover(conversationId);
+    if (canTakeover(conversationId)) scheduleTakeover(conversationId);
   }
 }
 

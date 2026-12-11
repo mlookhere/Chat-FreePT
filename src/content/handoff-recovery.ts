@@ -51,20 +51,13 @@ async function waitForBoundUser(
   return undefined;
 }
 
-/** Recover an already-submitted handoff before a fresh controller can seed the chat again. */
-export async function recoverPreallocatedHandoff(
+/** Transfer only a revalidated native receipt while holding the pending checkpoint lock. */
+async function adoptObservedHandoff(
   binding: RolloverBinding,
-  href: string,
+  destination: string,
   nonce: string,
-  isCurrent: () => boolean = () => location.href === href,
+  isCurrent: () => boolean,
 ): Promise<boolean> {
-  const destination = conversationIdFromUrl(href);
-  if (!destination || !matchesRolloverScope(binding, href)) return false;
-  const pending = await loadRun(binding.pendingId);
-  if (!pending || (await loadRun(destination))) return false;
-  if (pending.handoffReceipt !== binding.pendingId || pending.repo !== binding.repo) return false;
-  const userText = await waitForBoundUser(destination, isCurrent);
-  if (!userText || !isCurrent()) return false;
   if (!(await acquireTabLock(binding.pendingId, nonce))) return false;
   try {
     const state = await loadRun(binding.pendingId);
@@ -79,4 +72,27 @@ export async function recoverPreallocatedHandoff(
   } finally {
     await releaseTabLock(binding.pendingId, nonce);
   }
+}
+
+/** Recognize a completed transfer if the browser exited before clearing its session pointer. */
+function matchesTransferredHandoff(state: RunState, binding: RolloverBinding): boolean {
+  return state.repo === binding.repo && state.handoffReceipt === binding.pendingId;
+}
+
+/** Recover an already-submitted handoff before a fresh controller can seed the chat again. */
+export async function recoverPreallocatedHandoff(
+  binding: RolloverBinding,
+  href: string,
+  nonce: string,
+  isCurrent: () => boolean = () => location.href === href,
+): Promise<boolean> {
+  const destination = conversationIdFromUrl(href);
+  if (!destination || !matchesRolloverScope(binding, href)) return false;
+  const existing = await loadRun(destination);
+  if (existing) return isCurrent() && matchesTransferredHandoff(existing, binding);
+  const pending = await loadRun(binding.pendingId);
+  if (!pending || !matchesTransferredHandoff(pending, binding)) return false;
+  const userText = await waitForBoundUser(destination, isCurrent);
+  if (!userText || !isCurrent()) return false;
+  return adoptObservedHandoff(binding, destination, nonce, isCurrent);
 }

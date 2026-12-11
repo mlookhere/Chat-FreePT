@@ -97,6 +97,16 @@ describe("preallocated handoff storage and transcript integration", () => {
     });
   });
 
+  it("recognizes a transferred checkpoint after an interrupted pointer cleanup", async () => {
+    mountUser(destination, buildHandoffPrompt(pending).trim());
+    expect(await recoverPreallocatedHandoff(scoped, location.href, "tab-a")).toBe(true);
+    const saved = await loadRun(destination);
+    expect(saved?.handoffReceipt).toBe(binding.pendingId);
+    expect(await recoverPreallocatedHandoff(scoped, location.href, "tab-b")).toBe(true);
+    expect(await loadRun(destination)).toEqual(saved);
+    expect(await loadRun(binding.pendingId)).toBeNull();
+  });
+
   it("preserves an existing destination checkpoint", async () => {
     const existing = { ...newRunState(destination, 10), idea: "existing draft" };
     await saveRun(existing);
