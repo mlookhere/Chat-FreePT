@@ -12,6 +12,8 @@ import chatfreept_control as control
 import chatfreept_setup as setup
 import handle_pr_state as closure
 import validate_pr
+import self_test
+from check_workflow_policy import RULES
 from chatfreept_checks import reconcile
 from chatfreept_contract import check_stage_entries
 
@@ -444,6 +446,35 @@ class SetupTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 setup.verify(config)
             query.assert_not_called()
+
+
+class RetiredRuntimeTests(unittest.TestCase):
+    def test_retired_runtime_paths_are_rejected(self) -> None:
+        paths = [
+            ".claude/hooks/run",
+            ".github/claude/prompts/review.md",
+            ".claude-workflow.json",
+            "workflow/claude_flow.py",
+            "workflow/local_metrics.py",
+            "scripts/claude-exec",
+            "workflow/release_manifest.py",
+            ".chatfreept/project.json",
+            "src/common/prompts.ts",
+        ]
+        self.assertEqual(self_test.retired_runtime_paths(paths), sorted(paths[:6]))
+
+    def test_agent_action_cannot_be_reintroduced(self) -> None:
+        for invocation in (
+            "      - uses: anthropics/claude-code-action@v1",
+            "        uses: 'anthropics/claude-code-action@sha'",
+        ):
+            with self.subTest(invocation=invocation):
+                self.assertTrue(
+                    any(
+                        pattern.search(invocation) and "ChatGPT-only" in message
+                        for pattern, message in RULES
+                    )
+                )
 
 
 if __name__ == "__main__":
