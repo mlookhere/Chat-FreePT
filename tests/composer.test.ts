@@ -94,6 +94,78 @@ describe("staged composer recovery", () => {
   });
 });
 
+describe("native multiline insertion", () => {
+  function installPasteFixture(): void {
+    class ClipboardData {
+      private readonly entries = new Map<string, string>();
+      setData(type: string, value: string): void {
+        this.entries.set(type, value);
+      }
+      getData(type: string): string {
+        return this.entries.get(type) ?? "";
+      }
+    }
+    class PasteEvent extends Event {
+      readonly clipboardData: ClipboardData;
+      constructor(type: string, init: EventInit & { clipboardData: ClipboardData }) {
+        super(type, init);
+        this.clipboardData = init.clipboardData;
+      }
+    }
+    vi.stubGlobal("DataTransfer", ClipboardData);
+    vi.stubGlobal("ClipboardEvent", PasteEvent);
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("preserves blank lines and escaped literal markup through native paste", async () => {
+    installPasteFixture();
+    const editor = mountComposer("");
+    const prompt = "first\n\n<owner/repo> & literal";
+    editor.addEventListener("paste", (event) => {
+      const data = (event as ClipboardEvent).clipboardData!;
+      expect(data.getData("text/plain")).toBe(prompt);
+      editor.innerHTML = data.getData("text/html");
+    });
+    expect(await insertPrompt(prompt)).toEqual({ ok: true, strategy: "paste" });
+    expect(composerMatchesPrompt(prompt)).toBe(true);
+    expect(editor.querySelector("owner")).toBeNull();
+  });
+
+  it("waits for a delayed native editor update without appending another prompt", async () => {
+    vi.useFakeTimers();
+    installPasteFixture();
+    const editor = mountComposer("");
+    const prompt = "Resume\n\nCurrent project";
+    const paste = vi.fn((event: Event) => {
+      const html = (event as ClipboardEvent).clipboardData!.getData("text/html");
+      editor.textContent = "Resume";
+      setTimeout(() => {
+        editor.innerHTML = html;
+      }, 250);
+    });
+    editor.addEventListener("paste", paste);
+    const pending = insertPrompt(prompt);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toEqual({ ok: true, strategy: "paste" });
+    expect(paste).toHaveBeenCalledTimes(1);
+    expect(composerMatchesPrompt(prompt)).toBe(true);
+  });
+
+  it("preserves a truly incomplete insertion and does not send it", async () => {
+    vi.useFakeTimers();
+    installPasteFixture();
+    const editor = mountComposer("");
+    editor.addEventListener("paste", () => {
+      editor.textContent = "Resume";
+    });
+    const pending = insertPrompt("Resume\n\nCurrent project");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toEqual({ ok: false, error: "incomplete insertion; draft preserved" });
+    expect(editor.textContent).toBe("Resume");
+  });
+});
+
 describe("native form submission", () => {
   it("submits through the current native form with its actual submitter", async () => {
     document.body.innerHTML =

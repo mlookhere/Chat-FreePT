@@ -116,6 +116,27 @@ describe("saved conversation recovery", () => {
     expect(resumed.effects).toContainEqual({ do: "insertAndSend", kind: "plan" });
   });
 
+  it("retries a failed checkpoint continuation without restarting the project", () => {
+    fixture();
+    const message = completedCheckpoint("c1")!;
+    const restored = reduce(
+      newRunState("c1", 1),
+      { type: "RESTORE_CHECKPOINT", marker: message.marker!, assistantKey: message.key },
+      DEFAULT_SETTINGS,
+    ).state;
+    const resumed = reduce(restored, { type: "USER_RESUME" }, DEFAULT_SETTINGS).state;
+    const inserting = reduce(resumed, { type: "COOLDOWN_ELAPSED" }, DEFAULT_SETTINGS).state;
+    const failed = reduce(
+      inserting,
+      { type: "INSERT_FAIL", detail: "incomplete insertion; draft preserved" },
+      DEFAULT_SETTINGS,
+    ).state;
+    const retry = reduce(failed, { type: "USER_RESUME" }, DEFAULT_SETTINGS);
+    expect(retry.state.status).toBe("cooldown");
+    expect(retry.state.repo).toBe("owner/project");
+    expect(retry.state.phase).toBe("developing");
+  });
+
   it("restores the repository and checkpoint without sending until explicitly resumed", () => {
     fixture();
     const message = completedCheckpoint("c1")!;

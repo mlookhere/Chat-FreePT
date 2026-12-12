@@ -6,8 +6,9 @@ Refs #186. This is a candidate, not a production release.
 
 Integration baseline: `7d16862aa829e4b2c1d82a67ab177e4f5b36e054`.
 Production rollback reference: `main@2c05b83aa6dc4854ba81b146e4a1075364a209d6` (0.3.0).
-The current candidate is 0.10.0, a minor increment for attaching to established
-conversations and resuming their durable project context. Previous 0.9.x changes
+The current candidate is 0.10.1, a patch for multiline prompt insertion and retry
+of failed checkpoint continuation. Version 0.10.0 introduced attaching to
+established conversations and resuming their durable project context. Previous 0.9.x changes
 introduced native Send initiation, the editable project brief and version enforcement. This does not assert parity with older
 compiled builds or production acceptance.
 

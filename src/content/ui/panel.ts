@@ -656,7 +656,6 @@ export class Panel {
       repoName: repo,
       ...(existing ? { resumeExisting: true as const } : {}),
     } as const;
-    const active = document.activeElement;
     this.blurProjectField();
     if (draft) this.hooks.onEvent(event, draft);
     else this.hooks.onEvent(event);
