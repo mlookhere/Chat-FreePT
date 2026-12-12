@@ -167,7 +167,7 @@ describe("native multiline insertion", () => {
 });
 
 describe("native form submission", () => {
-  it("submits through the current native form with its actual submitter", async () => {
+  it("activates the Send button and submits the current form with its actual submitter", async () => {
     document.body.innerHTML =
       '<main><form data-chatgpt-composer><div id="prompt-textarea" role="textbox" contenteditable="true">continue</div><button aria-label="Send" type="submit">Send</button></form></main>';
     const form = document.querySelector("form")!;
@@ -184,7 +184,31 @@ describe("native form submission", () => {
 
     expect(await clickSend("continue", () => false)).toEqual({ ok: true });
     expect(submit).toHaveBeenCalledTimes(1);
-    expect(click).not.toHaveBeenCalled();
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors a submit button whose native click handler owns submission", async () => {
+    document.body.innerHTML =
+      '<main><form data-chatgpt-composer><div id="prompt-textarea" contenteditable="true"></div><button id="composer-submit-button" aria-label="Send prompt" type="submit">Send</button></form></main>';
+    const form = document.querySelector("form")!;
+    const editor = document.getElementById("prompt-textarea")!;
+    const button = form.querySelector("button")!;
+    const prompt = "Continue the existing project.\n\nResume from the checkpoint.";
+    editor.textContent = prompt;
+    const click = vi.fn((event: Event) => {
+      event.preventDefault();
+      expect(composerMatchesPrompt(prompt)).toBe(true);
+      editor.textContent = "";
+    });
+    const submit = vi.fn((event: Event) => event.preventDefault());
+    button.addEventListener("click", click);
+    form.addEventListener("submit", submit);
+
+    expect(await insertPrompt(prompt)).toEqual({ ok: true, strategy: "staged" });
+    expect(await clickSend(prompt, () => false)).toEqual({ ok: true });
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+    expect(composerIsEmpty()).toBe(true);
   });
 });
 

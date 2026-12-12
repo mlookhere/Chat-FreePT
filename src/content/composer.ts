@@ -315,21 +315,6 @@ function waitFor<T>(
   });
 }
 
-function submitNativeButton(button: HTMLButtonElement): void {
-  const form = button.form;
-  if (
-    button.type === "submit" &&
-    form &&
-    form === query("composer")?.closest("form") &&
-    form.matches('form[data-chatgpt-composer], form[data-type="unified-composer"]') &&
-    typeof form.requestSubmit === "function"
-  ) {
-    form.requestSubmit(button);
-    return;
-  }
-  button.click();
-}
-
 function sendBlockReason(editor: Element, isStreaming: () => boolean): string | null {
   if (composerHasProtectedContent(editor)) {
     return "chat contains attachments or rich content; draft preserved";
@@ -377,7 +362,9 @@ export async function clickSend(
     const blocked = stagedSendBlockReason(btn, editor, prompt, isStreaming);
     if (blocked) return { ok: false, error: blocked };
 
-    submitNativeButton(btn);
+    // Native activation runs ChatGPT's click handler and the form's default submit action.
+    // requestSubmit() alone bypasses button click handlers.
+    btn.click();
     const confirmed = await waitFor(
       () => (isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null),
       5000,
