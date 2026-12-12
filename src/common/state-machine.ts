@@ -946,7 +946,10 @@ function restoreCheckpoint(ctx: ReduceContext, marker: Marker, key: string): boo
   const repo = normalizeRepositoryInput(marker.repo ?? "");
   const phase = marker.phase?.toLowerCase().replaceAll(" ", "_");
   if (!repo || marker.version !== 1 || !marker.item || !marker.note) return false;
-  if (state.repoName && normalizeRepositoryInput(state.repoName)?.toLowerCase() !== repo.toLowerCase()) {
+  if (
+    state.repoName &&
+    normalizeRepositoryInput(state.repoName)?.toLowerCase() !== repo.toLowerCase()
+  ) {
     return false;
   }
   if (!phase || !RESTORABLE_PHASES.has(phase)) return false;

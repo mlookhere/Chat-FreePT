@@ -78,10 +78,7 @@ async function readJson(path) {
 }
 
 function versionParts(version) {
-  if (
-    typeof version !== "string" ||
-    !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)
-  ) {
+  if (typeof version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
     throw new Error(`invalid extension version: ${String(version)}`);
   }
   const parts = version.split(".").map(Number);

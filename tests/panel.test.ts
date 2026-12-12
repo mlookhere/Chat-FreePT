@@ -614,7 +614,6 @@ describe("native composer exclusions", () => {
     expect(withAttachment.defaultPrevented).toBe(false);
     expect(onEvent).not.toHaveBeenCalled();
   });
-
 });
 
 describe("conversation repository setup", () => {

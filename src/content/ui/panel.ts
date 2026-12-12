@@ -580,11 +580,7 @@ export class Panel {
     return !this.disposed && !this.passive && this.idle;
   }
 
-  private isNativeSubmission(
-    event: Event,
-    draft: NativeDraft,
-    send: HTMLButtonElement,
-  ): boolean {
+  private isNativeSubmission(event: Event, draft: NativeDraft, send: HTMLButtonElement): boolean {
     if (send.disabled || send.getAttribute("aria-disabled") === "true") return false;
     if (!draft.form.contains(send) || !(event.target instanceof Node)) return false;
     if (event.type === "click") return send.contains(event.target);
@@ -642,11 +638,17 @@ export class Panel {
       draft?.text.trim() ||
       (existing ? "Continue the existing project from its current state." : "");
     if (!idea) {
-      this.projectError("brief-error", "Enter a project description or write it in the chat composer.");
+      this.projectError(
+        "brief-error",
+        "Enter a project description or write it in the chat composer.",
+      );
       return;
     }
     if (draft && draft.text.trim() !== idea) {
-      this.projectError("brief-error", "Two different drafts exist. Use one project brief at a time.");
+      this.projectError(
+        "brief-error",
+        "Two different drafts exist. Use one project brief at a time.",
+      );
       return;
     }
     const event = {
