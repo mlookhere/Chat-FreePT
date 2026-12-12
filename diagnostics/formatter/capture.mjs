@@ -8,10 +8,14 @@ const paths = [
   "src/common/state-machine.ts",
   "src/content/ui/panel.ts",
   "tests/panel.test.ts",
-  "scripts/verify-package.mjs"
+  "scripts/verify-package.mjs",
+  "src/content/composer.ts",
+  "tests/composer.test.ts",
+  "tests/checkpoint-recovery.test.ts"
 ];
 if (prettier.version !== "3.9.6") throw new Error("Unexpected formatter version");
 const root = "artifacts/ci/formatter";
+const sourceHead = await readFile("diagnostics/formatter/source-head.txt", "utf8");
 const changed = [];
 const checksums = {};
 const hash = (text) => createHash("sha256").update(text).digest("hex");
@@ -32,5 +36,5 @@ for (const path of paths) {
     console.log(diff.stdout);
   }
 }
-await writeFile(join(root, "provenance.json"), JSON.stringify({ sourceHead: "45227f05801702cffe629b3f567d8c9c15b13688", version: prettier.version, paths, changed, checksums }, null, 2) + "\n");
+await writeFile(join(root, "provenance.json"), JSON.stringify({ sourceHead: sourceHead.trim(), version: prettier.version, paths, changed, checksums }, null, 2) + "\n");
 console.log("Verified pinned formatter output: " + changed.join(", "));

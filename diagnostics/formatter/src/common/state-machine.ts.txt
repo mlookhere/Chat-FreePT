@@ -552,6 +552,7 @@ function resumeDeferredReply(ctx: ReduceContext): boolean {
 function isRestoredCheckpoint(state: RunState): boolean {
   return (
     state.lastLifecycleSignal === "checkpoint-restored" ||
+    state.lastLifecycleSignal === "checkpoint-resumed" ||
     state.lastLifecycleSignal === "queue-delivery-resolved"
   );
 }
