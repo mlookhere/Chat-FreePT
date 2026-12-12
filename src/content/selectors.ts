@@ -88,7 +88,9 @@ const REGISTRY: Record<TargetId, Target> = {
       { css: 'button[aria-label="Send"]' },
       { css: 'button[aria-label="Send message"]' },
       { css: 'button[title="Send"]' },
-      { css: 'button#composer-submit-button:not([aria-label*="Stop" i]):not([aria-label*="Dictate" i]):not([aria-label*="Voice" i])' },
+      {
+        css: 'button#composer-submit-button:not([aria-label*="Stop" i]):not([aria-label*="Dictate" i]):not([aria-label*="Voice" i])',
+      },
       { css: '[data-chatgpt-composer] button[type="submit"]' },
       { css: 'form[data-type="unified-composer"] button[type="submit"]' },
       { css: "form button", textRe: /^send$/i },
