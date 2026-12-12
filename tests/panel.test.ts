@@ -591,6 +591,29 @@ describe("native project initiation", () => {
 });
 
 describe("native composer exclusions", () => {
+  it("does not intercept an extension-owned Send or leave the guard enabled after failure", async () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    nativeComposer().textContent = "Continue the project";
+    const send = document.getElementById("composer-submit-button")!;
+    const click = () => new MouseEvent("click", { bubbles: true, cancelable: true });
+    const owned = click();
+    await expect(
+      panel.withNativeComposerAccess(async () => {
+        send.dispatchEvent(owned);
+        throw new Error("submission failed");
+      }),
+    ).rejects.toThrow("submission failed");
+    expect(owned.defaultPrevented).toBe(false);
+    expect(onEvent).not.toHaveBeenCalled();
+    const manual = click();
+    send.dispatchEvent(manual);
+    expect(manual.defaultPrevented).toBe(true);
+    expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
   it("does not intercept native Enter without a repository or with attachments", () => {
     onboardingDone();
     const onEvent = vi.fn();

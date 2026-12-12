@@ -6,8 +6,13 @@ Refs #186. This is a candidate, not a production release.
 
 Integration baseline: `7d16862aa829e4b2c1d82a67ab177e4f5b36e054`.
 Production rollback reference: `main@2c05b83aa6dc4854ba81b146e4a1075364a209d6` (0.3.0).
-The current candidate is 0.10.2, a patch restoring native Send button activation
-after prompt insertion. Version 0.10.1 addressed multiline insertion and checkpoint
+The current candidate is 0.10.3, a patch for recorder mutation feedback and
+native Send discovery/ownership. Version 0.10.2 restored native Send activation.
+The Spaces capture showed a native Send control appearing after Resume, with
+no recorded Send click or identifiable generation request. The sanitized capture
+does not establish the exact live submission blocker. Recorder status updates
+are coalesced, extension-owned DOM changes excluded, and streaming/unknown-size
+fetch bodies are not cloned by the optional diagnostics bridge. Version 0.10.1 addressed multiline insertion and checkpoint
 retry; 0.10.0 introduced established-conversation attachment. Earlier 0.9.x
 changes introduced native Send initiation, the editable project brief and version
 enforcement. This does not assert parity with older compiled builds or production

@@ -15,7 +15,9 @@ const CONTENT_SOURCE = "cfpt-diagnostics-content";
 const BRIDGE_SOURCE = "cfpt-diagnostics-bridge";
 const SNAPSHOT_MS = 1000;
 const SNAPSHOT_HEARTBEAT_MS = 10000;
-const DOM_SETTLE_MS = 80;
+const DOM_SETTLE_MS = 500;
+const STATUS_UPDATE_MS = 250;
+const MAX_MUTATION_SAMPLE = 200;
 const MAX_RECORDS = 30000;
 const TRIM_BATCH = 2000;
 const PAGE_SCRIPT_ID = "cfpt-diagnostics-page-bridge";
@@ -69,6 +71,7 @@ export class DiagnosticsRecorder {
   private snapshotTimer: ReturnType<typeof setInterval> | undefined;
   private domTimer: ReturnType<typeof setTimeout> | undefined;
   private observer: MutationObserver | null = null;
+  private statusTimer: ReturnType<typeof setTimeout> | undefined;
   private lastSnapshotHash = "";
   private lastSnapshotAt = 0;
   private readonly pageMessage = (event: MessageEvent): void => this.onPageMessage(event);
@@ -190,7 +193,7 @@ export class DiagnosticsRecorder {
   recordControllerEvent(event: ControllerDiagnosticEvent): void {
     if (!this.active) return;
     this.record("extension", sanitizeControllerEvent(event));
-    if (event.kind === "state-transition") this.captureSnapshot("state-transition", true);
+    if (event.kind === "state-transition") this.scheduleSnapshot();
   }
 
   captureSnapshot(reason: string, force = false): void {
@@ -256,9 +259,13 @@ export class DiagnosticsRecorder {
 
   private installMutationObserver(): void {
     this.observer = new MutationObserver((mutations) => {
-      this.record("dom", summarizeMutations(mutations));
-      if (this.domTimer !== undefined) clearTimeout(this.domTimer);
-      this.domTimer = setTimeout(() => this.captureSnapshot("dom-settled"), DOM_SETTLE_MS);
+      const native = mutations.slice(0, MAX_MUTATION_SAMPLE).filter(isNativeMutation);
+      if (native.length === 0) return;
+      this.record("dom", {
+        ...summarizeMutations(native),
+        omitted: Math.max(0, mutations.length - MAX_MUTATION_SAMPLE),
+      });
+      this.scheduleSnapshot();
     });
     this.observer.observe(document.documentElement, {
       childList: true,
@@ -266,6 +273,14 @@ export class DiagnosticsRecorder {
       attributes: true,
       characterData: true,
     });
+  }
+
+  private scheduleSnapshot(): void {
+    if (this.domTimer !== undefined) return;
+    this.domTimer = setTimeout(() => {
+      this.domTimer = undefined;
+      this.captureSnapshot("dom-settled");
+    }, DOM_SETTLE_MS);
   }
 
   private onUiEvent(event: Event): void {
@@ -348,10 +363,17 @@ export class DiagnosticsRecorder {
       type,
       ...payload,
     });
-    this.notifyStatus();
+    this.scheduleStatus();
+  }
+
+  private scheduleStatus(): void {
+    if (this.statusTimer !== undefined || !this.hooks.onStatus) return;
+    this.statusTimer = setTimeout(() => this.notifyStatus(), STATUS_UPDATE_MS);
   }
 
   private notifyStatus(): void {
+    if (this.statusTimer !== undefined) clearTimeout(this.statusTimer);
+    this.statusTimer = undefined;
     this.hooks.onStatus?.(this.status);
   }
 
@@ -560,6 +582,12 @@ function summarizeDetail(detail: Record<string, unknown>): Record<string, unknow
     else out[key] = summarizeUnknown(value);
   }
   return out;
+}
+
+function isNativeMutation(mutation: MutationRecord): boolean {
+  const target =
+    mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+  return !target?.closest("#cfpt-root, #cfpt-overlay-root");
 }
 
 function summarizeMutations(mutations: MutationRecord[]): Record<string, unknown> {

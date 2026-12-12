@@ -230,11 +230,11 @@ export function updatePanelDynamic(
 
 export function updateDiagnosticsDom(panel: HTMLElement, status: DiagnosticsStatus): void {
   const summary = panel.querySelector<HTMLElement>('[data-section="diagnostics"] > summary');
-  if (summary) {
-    summary.textContent = status.recording ? `Diagnostics · ${status.records}` : "Diagnostics";
-  }
+  const title = status.recording ? `Diagnostics · ${status.records}` : "Diagnostics";
+  if (summary && summary.textContent !== title) summary.textContent = title;
   const line = panel.querySelector<HTMLElement>('[data-ref="diagnostics-status"]');
-  if (line) line.textContent = diagnosticsStatusText(status);
+  const message = diagnosticsStatusText(status);
+  if (line && line.textContent !== message) line.textContent = message;
 
   setActionDisabled(panel, "diagnostics-start", status.recording);
   setActionDisabled(panel, "diagnostics-stop", !status.recording);
@@ -252,7 +252,7 @@ function diagnosticsStatusText(status: DiagnosticsStatus): string {
 
 function setActionDisabled(panel: HTMLElement, action: string, disabled: boolean): void {
   const button = panel.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
-  if (button) button.disabled = disabled;
+  if (button && button.disabled !== disabled) button.disabled = disabled;
 }
 
 function statusBodyHtml(state: RunState): string {

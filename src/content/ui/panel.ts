@@ -62,6 +62,7 @@ export class Panel {
   private queueSavePending = false;
   private runStartedAt = 0;
   private idle = false;
+  private nativeAccessDepth = 0;
   private passive = false;
   private queueSaveStatus = "";
   private mountQueued = false;
@@ -109,8 +110,13 @@ export class Panel {
     updateDiagnosticsDom(this.panelEl, status);
   }
 
-  withNativeComposerAccess<T>(task: () => Promise<T>): Promise<T> {
-    return task();
+  async withNativeComposerAccess<T>(task: () => Promise<T>): Promise<T> {
+    this.nativeAccessDepth += 1;
+    try {
+      return await task();
+    } finally {
+      this.nativeAccessDepth -= 1;
+    }
   }
 
   toggle(force?: boolean): void {
@@ -565,7 +571,7 @@ export class Panel {
   }
 
   private readonly onNativeSend = (event: Event): void => {
-    if (!this.canStart() || event.defaultPrevented) return;
+    if (this.nativeAccessDepth > 0 || !this.canStart() || event.defaultPrevented) return;
     if (!normalizeRepositoryInput(this.refValue("reponame"))) return;
     const draft = captureNativeDraft();
     const send = query("sendButton");

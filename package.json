@@ -1,6 +1,6 @@
 {
   "name": "chat-freept",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "private": true,
   "description": "Chrome extension that turns a ChatGPT conversation into an autonomous CI-gated development loop, orchestrated through ChatGPT's GitHub MCP connector.",
   "type": "module",

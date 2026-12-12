@@ -49,15 +49,15 @@ function nowMs(): number {
 
 function bodyLengthAllowed(response: Response): boolean {
   const raw = response.headers.get("content-length");
-  if (!raw) return true;
+  if (!raw || response.headers.has("content-encoding")) return false;
   const parsed = Number.parseInt(raw, 10);
-  return !Number.isFinite(parsed) || parsed <= MAX_BODY_INSPECT_BYTES;
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= MAX_BODY_INSPECT_BYTES;
 }
 
 function shouldInspectResponse(response: Response): boolean {
   if (!bodyLengthAllowed(response)) return false;
   const contentType = response.headers.get("content-type") ?? "";
-  return /json|text\/event-stream/i.test(contentType);
+  return /json/i.test(contentType);
 }
 
 async function inspectFetchBody(response: Response, id: string): Promise<void> {
@@ -92,6 +92,7 @@ function requestMethod(input: RequestInfo | URL, init?: RequestInit): string {
 function installFetch(): void {
   const original = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (!channel) return original(input, init);
     const id = nextId("fetch");
     const startedAt = nowMs();
     emit({
@@ -116,7 +117,9 @@ function installFetch(): void {
         headers: safeHeaders(response.headers),
         durationMs: Math.max(0, nowMs() - startedAt),
       });
-      void inspectFetchBody(response.clone(), id);
+      if (channel && shouldInspectResponse(response)) {
+        void inspectFetchBody(response.clone(), id);
+      }
       return response;
     } catch (error) {
       emit({

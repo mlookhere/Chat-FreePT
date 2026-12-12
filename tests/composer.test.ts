@@ -212,6 +212,23 @@ describe("native form submission", () => {
   });
 });
 
+describe("native Send discovery", () => {
+  it("prefers the explicitly labeled Send over a reused voice control id", async () => {
+    document.body.innerHTML =
+      '<main><form data-chatgpt-composer><div id="prompt-textarea" contenteditable="true">continue</div><button id="composer-submit-button" aria-label="Start voice mode" type="button"></button><button aria-label="Send" type="button"></button></form></main>';
+    const voice = document.getElementById("composer-submit-button")!;
+    const send = document.querySelector('[aria-label="Send"]')!;
+    const editor = document.getElementById("prompt-textarea")!;
+    const wrong = vi.fn();
+    voice.addEventListener("click", wrong);
+    send.addEventListener("click", () => {
+      editor.textContent = "";
+    });
+    expect(await clickSend("continue", () => false)).toEqual({ ok: true });
+    expect(wrong).not.toHaveBeenCalled();
+  });
+});
+
 describe("send safety", () => {
   function mountSend(): { editor: HTMLElement; button: HTMLButtonElement } {
     document.body.innerHTML =

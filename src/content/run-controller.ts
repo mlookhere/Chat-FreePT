@@ -898,6 +898,10 @@ export class RunController {
 
     const cancelled = (): boolean => this.insertionCancelled(epoch);
     const inserted = await insertPrompt(prompt, cancelled);
+    this.onDiagnosticEvent({
+      kind: "composer-insert",
+      detail: { ok: inserted.ok, strategy: inserted.strategy, error: inserted.error },
+    });
     if (cancelled()) return;
     if (!inserted.ok) {
       this.dispatch({ type: "INSERT_FAIL", detail: inserted.error ?? "unknown" });
@@ -997,6 +1001,15 @@ export class RunController {
     if (!(await this.readyToSubmit(kind, epoch))) return;
     if (this.detectMaxLength()) return;
     if (this.replyBusy()) {
+      this.onDiagnosticEvent({
+        kind: "composer-send-blocked",
+        detail: {
+          networkActive: this.networkActive,
+          streaming: this.watcher.isStreaming(),
+          toolVisible: toolCallIndicatorVisible(),
+          permission: Boolean(queryGuideTarget("githubPermissionPrompt")),
+        },
+      });
       this.dispatch({ type: "USER_PAUSE" });
       return;
     }
@@ -1010,6 +1023,10 @@ export class RunController {
       cancelled,
       this.authorizeSend,
     );
+    this.onDiagnosticEvent({
+      kind: "composer-send",
+      detail: { ok: sent.ok, error: sent.error },
+    });
     if (obsolete()) return;
     if (cancelled()) {
       if (sent.ok && this.state.pendingQueuedUserText) this.dispatch({ type: "SEND_OK" });
