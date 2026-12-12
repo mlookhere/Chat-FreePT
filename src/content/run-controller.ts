@@ -583,7 +583,7 @@ export class RunController {
   }
 
   private restoreExistingCheckpoint(): void {
-    if (this.state.repo || this.state.idea || this.state.repoName || this.watcher.isStreaming()) {
+    if (this.state.repo || this.state.idea || this.replyBusy()) {
       return;
     }
     const checkpoint = completedCheckpoint(this.state.conversationId);
@@ -847,6 +847,7 @@ export class RunController {
           idea: this.state.idea,
           repo,
           templateRepo: this.settings.templateRepo,
+          ...(this.state.resumeExisting ? { resumeExisting: true } : {}),
         });
       case "develop":
         return buildDevelopPrompt(this.settings, repo);

@@ -78,6 +78,44 @@ describe("saved conversation recovery", () => {
     expect(completedCheckpoint("c1")).toBeNull();
   });
 
+  it("recovers a matching preselected repo but rejects a different repo", () => {
+    fixture();
+    const message = completedCheckpoint("c1")!;
+    const event = {
+      type: "RESTORE_CHECKPOINT" as const,
+      marker: message.marker!,
+      assistantKey: message.key,
+    };
+    const state = newRunState("c1", 1);
+    const matching = reduce({ ...state, repoName: "owner/project" }, event, DEFAULT_SETTINGS);
+    expect(matching.state.status).toBe("paused");
+    const foreign = { ...state, repoName: "owner/other" };
+    expect(reduce(foreign, event, DEFAULT_SETTINGS).state).toBe(foreign);
+  });
+
+  it("persists existing-conversation mode across initial prompt retry", () => {
+    const started = reduce(
+      newRunState("c1", 1),
+      {
+        type: "USER_START",
+        idea: "Next section",
+        repoMode: "existing",
+        repoName: "owner/project",
+        resumeExisting: true,
+      },
+      DEFAULT_SETTINGS,
+    );
+    expect(started.state).toMatchObject({
+      phase: "developing",
+      initialPlanPending: true,
+      resumeExisting: true,
+    });
+    const paused = reduce(started.state, { type: "USER_PAUSE" }, DEFAULT_SETTINGS);
+    const resumed = reduce(paused.state, { type: "USER_RESUME" }, DEFAULT_SETTINGS);
+    expect(resumed.state.resumeExisting).toBe(true);
+    expect(resumed.effects).toContainEqual({ do: "insertAndSend", kind: "plan" });
+  });
+
   it("restores the repository and checkpoint without sending until explicitly resumed", () => {
     fixture();
     const message = completedCheckpoint("c1")!;

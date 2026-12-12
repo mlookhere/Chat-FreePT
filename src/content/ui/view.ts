@@ -422,10 +422,10 @@ function ideaFormHtml(state: RunState): string {
       <label for="cfpt-project-idea">Describe your project</label>
       <textarea id="cfpt-project-idea" data-ref="idea" rows="3" placeholder="What should ChatGPT build?">${esc(state.idea)}</textarea>
     </div>
-    <p class="cfpt-note">Start planning here, or send a plain-text brief in the native chat composer after choosing a repository. Attachments stay in native chat.</p>
+    <p class="cfpt-note">Start or resume here, or send a plain-text brief in chat after choosing a repository. Existing conversations retain their project context. Attachments stay in native chat.</p>
     <p class="cfpt-note" data-ref="brief-error" role="status"></p>
     <button class="cfpt-btn" type="button" data-action="setup-open">Repository setup</button>
-    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="start">Start planning</button>
+    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="start">Start / resume project</button>
   `;
 }
 

@@ -519,7 +519,7 @@ describe("persisted conversation context", () => {
   });
 });
 
-describe("conversation repository setup", () => {
+describe("native project initiation", () => {
   it("starts planning from native Send with a selected repository", () => {
     onboardingDone();
     const onEvent = vi.fn();
@@ -564,6 +564,33 @@ describe("conversation repository setup", () => {
     });
   });
 
+  it("continues an existing conversation rather than starting a new plan", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    const history = document.createElement("div");
+    history.dataset["messageAuthorRole"] = "assistant";
+    history.textContent = "Existing project discussion";
+    document.getElementById("thread")!.prepend(history);
+    nativeComposer().textContent = "Start the next section";
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("composer-submit-button")!.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onEvent).toHaveBeenCalledWith(
+      {
+        type: "USER_START",
+        idea: "Start the next section",
+        repoMode: "existing",
+        repoName: "owner/project",
+        resumeExisting: true,
+      },
+      expect.objectContaining({ text: "Start the next section" }),
+    );
+  });
+});
+
+describe("native composer exclusions", () => {
   it("does not intercept native Enter without a repository or with attachments", () => {
     onboardingDone();
     const onEvent = vi.fn();
@@ -588,6 +615,9 @@ describe("conversation repository setup", () => {
     expect(onEvent).not.toHaveBeenCalled();
   });
 
+});
+
+describe("conversation repository setup", () => {
   it("normalizes a repository URL and starts planning against that exact repo", () => {
     onboardingDone();
     const onEvent = vi.fn();
