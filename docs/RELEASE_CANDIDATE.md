@@ -6,8 +6,14 @@ Refs #186. This is a candidate, not a production release.
 
 Integration baseline: `7d16862aa829e4b2c1d82a67ab177e4f5b36e054`.
 Production rollback reference: `main@2c05b83aa6dc4854ba81b146e4a1075364a209d6` (0.3.0).
-Keep source version 0.6.2 for validation: package and manifest match. Do not call this
-0.8.6 or 0.8.7 or promote it as the next production version until parity is established.
+The current candidate is 0.9.0, a minor-version increment for native Send initiation
+and the editable project description. This does not assert parity with older
+compiled builds or production acceptance.
+
+Every change to an installable candidate advances the version: patch for small
+changes and fixes (0.9.1), minor for larger feature changes (0.10.0), major for
+completed milestone releases (1.0.0). Keep package, lockfile, manifest and both
+Chat FreePT source-version declarations synchronized. Protocol version 1 is separate.
 No new extension permissions are requested.
 
 ## Archive evidence

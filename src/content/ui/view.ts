@@ -107,7 +107,6 @@ export function panelViewKey(state: RunState, passive: boolean): string {
     state.pauseReason,
     state.errorCode,
     state.planSummary,
-    state.status === "idle" ? state.idea : "",
     state.repo,
     state.lastUserText,
     checkpointViewKey(state.lastMarker),
@@ -419,8 +418,11 @@ function ideaFormHtml(state: RunState): string {
   return `
     <h3>What should ChatGPT build for you?</h3>
     ${repoField}
-    <p class="cfpt-note">Describe your project in the native chat composer, then start planning.</p>
-    ${state.idea.trim() ? `<p class="cfpt-message-preview">Saved brief: ${esc(state.idea)}</p><button class="cfpt-btn" type="button" data-action="startsaved">Start saved brief</button>` : ""}
+    <div class="cfpt-field">
+      <label for="cfpt-project-idea">Describe your project</label>
+      <textarea id="cfpt-project-idea" data-ref="idea" rows="3" placeholder="What should ChatGPT build?">${esc(state.idea)}</textarea>
+    </div>
+    <p class="cfpt-note">Start planning here, or send a plain-text brief in the native chat composer after choosing a repository. Attachments stay in native chat.</p>
     <p class="cfpt-note" data-ref="brief-error" role="status"></p>
     <button class="cfpt-btn" type="button" data-action="setup-open">Repository setup</button>
     <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="start">Start planning</button>

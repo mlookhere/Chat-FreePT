@@ -104,6 +104,6 @@
     "controller": "chrome-mv3-chatgpt-ui",
     "protocol": ".chatfreept/extension.json",
     "model_report_is_github_evidence": false,
-    "source_version": "0.6.2"
+    "source_version": "0.9.0"
   }
 }
