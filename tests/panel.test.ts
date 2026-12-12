@@ -531,7 +531,12 @@ describe("conversation repository setup", () => {
     send.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
     expect(onEvent).toHaveBeenCalledWith(
-      { type: "USER_START", idea: "Build from chat", repoMode: "existing", repoName: "owner/project" },
+      {
+        type: "USER_START",
+        idea: "Build from chat",
+        repoMode: "existing",
+        repoName: "owner/project",
+      },
       expect.objectContaining({ text: "Build from chat" }),
     );
   });
@@ -567,7 +572,8 @@ describe("conversation repository setup", () => {
     panel.render(state);
     const editor = nativeComposer();
     editor.textContent = "Normal chat";
-    const enter = () => new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    const enter = () =>
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
     const withoutRepo = enter();
     editor.dispatchEvent(withoutRepo);
     expect(withoutRepo.defaultPrevented).toBe(false);

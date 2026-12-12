@@ -584,7 +584,9 @@ export class Panel {
         event.isComposing ||
         event.repeat ||
         !draft.editor.contains(target)
-      ) return;
+      ) {
+        return;
+      }
     }
     event.preventDefault();
     event.stopImmediatePropagation();
