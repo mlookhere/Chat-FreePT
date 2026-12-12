@@ -5,9 +5,10 @@ import { dirname, join } from "node:path";
 import * as prettier from "prettier";
 
 const paths = [
-  "src/content/run-controller.ts",
+  "src/common/state-machine.ts",
   "src/content/ui/panel.ts",
-  "tests/run-controller.test.ts"
+  "tests/panel.test.ts",
+  "scripts/verify-package.mjs"
 ];
 if (prettier.version !== "3.9.6") throw new Error("Unexpected formatter version");
 const root = "artifacts/ci/formatter";
@@ -31,5 +32,5 @@ for (const path of paths) {
     console.log(diff.stdout);
   }
 }
-await writeFile(join(root, "provenance.json"), JSON.stringify({ version: prettier.version, paths, changed, checksums }, null, 2) + "\n");
+await writeFile(join(root, "provenance.json"), JSON.stringify({ sourceHead: "45227f05801702cffe629b3f567d8c9c15b13688", version: prettier.version, paths, changed, checksums }, null, 2) + "\n");
 console.log("Verified pinned formatter output: " + changed.join(", "));

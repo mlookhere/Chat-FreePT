@@ -5,6 +5,7 @@ import { captureNativeDraft, clearNativeDraft, type NativeDraft } from "../compo
 import type { DiagnosticsStatus } from "../diagnostics";
 import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
+import { completedCheckpoint, lastMessageRole, toolCallIndicatorVisible } from "../transcript";
 import { NativeComposerHost } from "./native-composer";
 import { OVERLAY_CSS, PANEL_CSS } from "./styles";
 import {
@@ -60,7 +61,7 @@ export class Panel {
   private stopArmed = false;
   private queueSavePending = false;
   private runStartedAt = 0;
-  private savedIdea = "";
+  private idle = false;
   private passive = false;
   private queueSaveStatus = "";
   private mountQueued = false;
@@ -131,7 +132,7 @@ export class Panel {
   render(state: RunState, passive = false): void {
     if (this.disposed) return;
     this.runStartedAt = state.startedAt;
-    this.savedIdea = state.idea;
+    this.idle = state.status === "idle";
     this.passive = passive;
     const visualState = passive ? "attention" : launcherState(state);
     this.host.dataset["state"] = visualState;
@@ -153,8 +154,16 @@ export class Panel {
 
   private syncProjectFields(state: RunState): void {
     const field = this.panelEl.querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    if (field && field !== document.activeElement && field.value !== (state.repo ?? state.repoName)) {
+    if (
+      field &&
+      field !== document.activeElement &&
+      field.value !== (state.repo ?? state.repoName)
+    ) {
       field.value = state.repo ?? state.repoName;
+    }
+    const idea = this.panelEl.querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
+    if (idea && idea !== document.activeElement && idea.value !== state.idea) {
+      idea.value = state.idea;
     }
   }
 
@@ -194,6 +203,9 @@ export class Panel {
 
   dispose(): void {
     this.disposed = true;
+    document.removeEventListener("click", this.onNativeSend, true);
+    document.removeEventListener("keydown", this.onNativeSend, true);
+    document.removeEventListener("submit", this.onNativeSend, true);
     this.mountObserver.disconnect();
     this.themeObserver.disconnect();
     this.nativeComposer.dispose();
@@ -288,6 +300,9 @@ export class Panel {
   }
 
   private bindEvents(): void {
+    document.addEventListener("click", this.onNativeSend, true);
+    document.addEventListener("keydown", this.onNativeSend, true);
+    document.addEventListener("submit", this.onNativeSend, true);
     this.overlayHost.addEventListener("click", (event) => {
       this.stopComposerPropagation(event);
       this.onClick(event);
@@ -333,11 +348,11 @@ export class Panel {
 
   private persistProjectDraftField(field: HTMLInputElement | HTMLTextAreaElement): void {
     const ref = field.dataset["ref"];
-    if (ref !== "reponame") return;
+    if (ref !== "reponame" && ref !== "idea") return;
     this.hooks.onEvent({
       type: "USER_UPDATE_DRAFT",
       repoName: this.refValue("reponame"),
-      idea: this.savedIdea,
+      idea: this.refValue("idea"),
     });
   }
 
@@ -464,8 +479,7 @@ export class Panel {
         this.toggle(false);
         break;
       case "start":
-      case "startsaved":
-        this.startProject(target.dataset["action"] === "startsaved");
+        this.startProject();
         break;
       case "startdev":
         this.hooks.onEvent({ type: "USER_START_DEVELOPMENT" });
@@ -550,25 +564,106 @@ export class Panel {
     }
   }
 
-  private startProject(useSaved: boolean): void {
-    if (this.passive) return;
-    const draft = useSaved ? null : captureNativeDraft();
-    const idea = useSaved ? this.savedIdea.trim() : draft?.text.trim();
-    const rawRepo = this.refValue("reponame");
-    const repo = normalizeRepositoryInput(rawRepo);
+  private readonly onNativeSend = (event: Event): void => {
+    if (!this.canStart() || event.defaultPrevented) return;
+    if (!normalizeRepositoryInput(this.refValue("reponame"))) return;
+    const draft = captureNativeDraft();
+    const send = query("sendButton");
+    if (!draft || !(send instanceof HTMLButtonElement)) return;
+    if (!this.isNativeSubmission(event, draft, send)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.startProject(draft);
+  };
+
+  private canStart(): boolean {
+    return !this.disposed && !this.passive && this.idle;
+  }
+
+  private isNativeSubmission(
+    event: Event,
+    draft: NativeDraft,
+    send: HTMLButtonElement,
+  ): boolean {
+    if (send.disabled || send.getAttribute("aria-disabled") === "true") return false;
+    if (!draft.form.contains(send) || !(event.target instanceof Node)) return false;
+    if (event.type === "click") return send.contains(event.target);
+    if (event.type === "submit") return event.target === draft.form;
+    return (
+      event instanceof KeyboardEvent &&
+      draft.editor.contains(event.target) &&
+      this.isPlainEnter(event)
+    );
+  }
+
+  private isPlainEnter(event: KeyboardEvent): boolean {
+    return (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.isComposing &&
+      !event.repeat
+    );
+  }
+
+  private projectError(ref: string, message: string): void {
+    const error = this.panelEl.querySelector<HTMLElement>(`[data-ref="${ref}"]`);
+    if (error) error.textContent = message;
+  }
+
+  private startProject(nativeDraft?: NativeDraft): void {
+    if (!this.canStart()) return;
+    const repo = normalizeRepositoryInput(this.refValue("reponame"));
     if (!repo) {
-      const error = this.panelEl.querySelector<HTMLElement>('[data-ref="repo-error"]');
-      if (error) error.textContent = "Enter a valid owner/repo or root GitHub repository URL.";
+      this.projectError("repo-error", "Enter a valid owner/repo or root GitHub repository URL.");
       return;
     }
+    if (query("stopButton") || toolCallIndicatorVisible()) {
+      this.projectError("brief-error", "Current ChatGPT turn is active. Start when it finishes.");
+      return;
+    }
+    const checkpoint = completedCheckpoint(this.lastConversationId);
+    const checkpointRepo = checkpoint?.marker?.repo;
+    if (checkpointRepo && checkpointRepo.toLowerCase() !== repo.toLowerCase()) {
+      this.projectError("repo-error", "This conversation has a different repository checkpoint.");
+      return;
+    }
+    this.submitProject(repo, nativeDraft);
+  }
+
+  private submitProject(repo: string, nativeDraft?: NativeDraft): void {
+    const draft = nativeDraft ?? captureNativeDraft();
+    const existing = lastMessageRole() !== null;
+    const idea =
+      nativeDraft?.text.trim() ||
+      this.refValue("idea").trim() ||
+      draft?.text.trim() ||
+      (existing ? "Continue the existing project from its current state." : "");
     if (!idea) {
-      const error = this.panelEl.querySelector<HTMLElement>('[data-ref="brief-error"]');
-      if (error) error.textContent = "Write a plain-text project brief in chat first.";
+      this.projectError("brief-error", "Enter a project description or write it in the chat composer.");
       return;
     }
-    const event = { type: "USER_START", idea, repoMode: "existing", repoName: repo } as const;
+    if (draft && draft.text.trim() !== idea) {
+      this.projectError("brief-error", "Two different drafts exist. Use one project brief at a time.");
+      return;
+    }
+    const event = {
+      type: "USER_START",
+      idea,
+      repoMode: "existing",
+      repoName: repo,
+      ...(existing ? { resumeExisting: true as const } : {}),
+    } as const;
+    this.blurProjectField();
     if (draft) this.hooks.onEvent(event, draft);
     else this.hooks.onEvent(event);
+  }
+
+  private blurProjectField(): void {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && this.panelEl.contains(active)) active.blur();
   }
 
   private async saveQueuedMessage(): Promise<void> {

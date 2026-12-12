@@ -404,7 +404,9 @@ describe("shared composer focus and clipboard", () => {
     const panel = makePanel();
     panel.render(newRunState("conversation-1", 1));
     panel.toggle(true);
-    const plus = nativeForm().querySelector<HTMLButtonElement>('[data-testid="composer-plus-btn"]')!;
+    const plus = nativeForm().querySelector<HTMLButtonElement>(
+      '[data-testid="composer-plus-btn"]',
+    )!;
     const click = vi.fn();
     plus.addEventListener("click", click);
     plus.click();
@@ -459,7 +461,7 @@ describe("shared composer focus and clipboard", () => {
 });
 
 describe("persisted conversation context", () => {
-  it("persists and restores the repository and idea draft before planning", () => {
+  it("preserves editable project briefs and repository drafts", () => {
     onboardingDone();
     const onEvent = vi.fn();
     const panel = makePanel({ onEvent });
@@ -467,20 +469,16 @@ describe("persisted conversation context", () => {
     panel.toggle(true);
 
     const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
-    if (!repo || !idea) throw new Error("repository setup inputs missing");
-
+    if (!repo) throw new Error("repository setup input missing");
+    expect(overlayHost().querySelector('[data-ref="idea"]')).not.toBeNull();
     repo.focus();
     repo.value = "owner/persisted";
     repo.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    idea.focus();
-    idea.value = "keep this project idea";
-    idea.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
 
     expect(onEvent).toHaveBeenLastCalledWith({
       type: "USER_UPDATE_DRAFT",
       repoName: "owner/persisted",
-      idea: "keep this project idea",
+      idea: "",
     });
 
     const restored = {
@@ -490,9 +488,10 @@ describe("persisted conversation context", () => {
     };
     panel.render(restored);
     const restoredRepo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const restoredIdea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
     expect(restoredRepo?.value).toBe("owner/persisted");
-    expect(restoredIdea?.value).toBe("keep this project idea");
+    expect(overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]')?.value).toBe(
+      "keep this project idea",
+    );
   });
 
   it("shows the latest user message and the complete queued message list", () => {
@@ -520,6 +519,104 @@ describe("persisted conversation context", () => {
   });
 });
 
+describe("native project initiation", () => {
+  it("starts planning from native Send with a selected repository", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    nativeComposer().textContent = "Build from chat";
+    const send = document.getElementById("composer-submit-button")!;
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    send.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onEvent).toHaveBeenCalledWith(
+      {
+        type: "USER_START",
+        idea: "Build from chat",
+        repoMode: "existing",
+        repoName: "owner/project",
+      },
+      expect.objectContaining({ text: "Build from chat" }),
+    );
+  });
+
+  it("starts planning from an editable panel brief", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    panel.toggle(true);
+    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]')!;
+    idea.value = "Build from panel";
+    idea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(onEvent).toHaveBeenLastCalledWith({
+      type: "USER_UPDATE_DRAFT",
+      idea: "Build from panel",
+      repoName: "owner/project",
+    });
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
+    expect(onEvent).toHaveBeenLastCalledWith({
+      type: "USER_START",
+      idea: "Build from panel",
+      repoMode: "existing",
+      repoName: "owner/project",
+    });
+  });
+
+  it("continues an existing conversation rather than starting a new plan", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    const history = document.createElement("div");
+    history.dataset["messageAuthorRole"] = "assistant";
+    history.textContent = "Existing project discussion";
+    document.getElementById("thread")!.prepend(history);
+    nativeComposer().textContent = "Start the next section";
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("composer-submit-button")!.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onEvent).toHaveBeenCalledWith(
+      {
+        type: "USER_START",
+        idea: "Start the next section",
+        repoMode: "existing",
+        repoName: "owner/project",
+        resumeExisting: true,
+      },
+      expect.objectContaining({ text: "Start the next section" }),
+    );
+  });
+});
+
+describe("native composer exclusions", () => {
+  it("does not intercept native Enter without a repository or with attachments", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    const state = newRunState("conversation-1", 1);
+    panel.render(state);
+    const editor = nativeComposer();
+    editor.textContent = "Normal chat";
+    const enter = () =>
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    const withoutRepo = enter();
+    editor.dispatchEvent(withoutRepo);
+    expect(withoutRepo.defaultPrevented).toBe(false);
+    panel.render({ ...state, repoName: "owner/project" });
+    const attachments = document.createElement("div");
+    attachments.dataset["composerAttachments"] = "";
+    attachments.textContent = "attachment";
+    nativeForm().append(attachments);
+    const withAttachment = enter();
+    editor.dispatchEvent(withAttachment);
+    expect(withAttachment.defaultPrevented).toBe(false);
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+});
+
 describe("conversation repository setup", () => {
   it("normalizes a repository URL and starts planning against that exact repo", () => {
     onboardingDone();
@@ -529,18 +626,21 @@ describe("conversation repository setup", () => {
     panel.toggle(true);
 
     const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
-    if (!repo || !idea) throw new Error("repository setup inputs missing");
+    const idea = nativeComposer();
+    if (!repo) throw new Error("repository setup input missing");
     repo.value = "https://github.com/Owner/weather-board.git";
-    idea.value = "Build a tiny weather dashboard";
+    idea.textContent = "Build a tiny weather dashboard";
     overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
 
-    expect(onEvent).toHaveBeenCalledWith({
-      type: "USER_START",
-      idea: "Build a tiny weather dashboard",
-      repoMode: "existing",
-      repoName: "Owner/weather-board",
-    });
+    expect(onEvent).toHaveBeenCalledWith(
+      {
+        type: "USER_START",
+        idea: "Build a tiny weather dashboard",
+        repoMode: "existing",
+        repoName: "Owner/weather-board",
+      },
+      expect.objectContaining({ editor: idea, text: "Build a tiny weather dashboard" }),
+    );
   });
 
   it("rejects an invalid repository before starting", () => {
@@ -551,10 +651,10 @@ describe("conversation repository setup", () => {
     panel.toggle(true);
 
     const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
-    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]');
-    if (!repo || !idea) throw new Error("repository setup inputs missing");
+    const idea = nativeComposer();
+    if (!repo) throw new Error("repository setup input missing");
     repo.value = "weather-board";
-    idea.value = "Build it";
+    idea.textContent = "Build it";
     overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
 
     expect(onEvent).not.toHaveBeenCalled();
@@ -720,7 +820,7 @@ describe("compact composer workspace", () => {
     expect(nativeForm().hasAttribute("data-cfpt-wide")).toBe(false);
   });
 
-  it("retains an open queue and unsaved text across status changes", () => {
+  it("retains an open queue and the native draft across status changes", () => {
     onboardingDone();
     const panel = makePanel();
     const state = {
@@ -734,26 +834,20 @@ describe("compact composer workspace", () => {
     const drawer = (): HTMLDetailsElement =>
       overlayHost().querySelector<HTMLDetailsElement>('[data-section="queue"]')!;
     drawer().open = true;
-    overlayHost().querySelector<HTMLButtonElement>('[data-action="showqueue"]')?.click();
-    const input = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]')!;
-    input.value = "Keep this instruction";
+    const input = nativeComposer();
+    input.textContent = "Keep this instruction";
     input.focus();
-    input.setSelectionRange(4, 9);
 
     panel.render({ ...state, status: "cooldown" });
 
     expect(drawer().open).toBe(true);
-    const restored = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    expect(restored?.value).toBe("Keep this instruction");
-    expect(restored?.selectionStart).toBe(4);
-    expect(restored?.selectionEnd).toBe(9);
-    expect(
-      overlayHost().querySelector('[data-ref="queue-editor"]')?.classList.contains("cfpt-hidden"),
-    ).toBe(false);
+    expect(nativeComposer()).toBe(input);
+    expect(input.textContent).toBe("Keep this instruction");
+    expect(document.activeElement).toBe(input);
+    expect(overlayHost().querySelector('[data-ref="queue-next"]')).toBeNull();
     panel.render({ ...state, conversationId: "conversation-2" });
     expect(drawer().open).toBe(false);
-    const reset = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="queue-next"]');
-    expect(reset?.value).toBe("");
+    expect(input.textContent).toBe("Keep this instruction");
   });
 
   it("removes width ownership from a replaced native form", async () => {
