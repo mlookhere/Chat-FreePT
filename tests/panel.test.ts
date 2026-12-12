@@ -461,7 +461,7 @@ describe("shared composer focus and clipboard", () => {
 });
 
 describe("persisted conversation context", () => {
-  it("preserves legacy saved briefs while using the native editor", () => {
+  it("preserves editable project briefs and repository drafts", () => {
     onboardingDone();
     const onEvent = vi.fn();
     const panel = makePanel({ onEvent });
@@ -470,7 +470,7 @@ describe("persisted conversation context", () => {
 
     const repo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
     if (!repo) throw new Error("repository setup input missing");
-    expect(overlayHost().querySelector('[data-ref="idea"]')).toBeNull();
+    expect(overlayHost().querySelector('[data-ref="idea"]')).not.toBeNull();
     repo.focus();
     repo.value = "owner/persisted";
     repo.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
@@ -489,8 +489,9 @@ describe("persisted conversation context", () => {
     panel.render(restored);
     const restoredRepo = overlayHost().querySelector<HTMLInputElement>('[data-ref="reponame"]');
     expect(restoredRepo?.value).toBe("owner/persisted");
-    expect(overlayHost().textContent).toContain("Saved brief: keep this project idea");
-    expect(overlayHost().querySelector('[data-action="startsaved"]')).not.toBeNull();
+    expect(overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]')?.value).toBe(
+      "keep this project idea",
+    );
   });
 
   it("shows the latest user message and the complete queued message list", () => {
@@ -515,6 +516,126 @@ describe("persisted conversation context", () => {
     expect(overlayHost().textContent).toContain("first queued request");
     expect(overlayHost().textContent).toContain("second queued request");
     expect(overlayHost().textContent).toContain("third queued request");
+  });
+});
+
+describe("native project initiation", () => {
+  it("starts planning from native Send with a selected repository", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    nativeComposer().textContent = "Build from chat";
+    const send = document.getElementById("composer-submit-button")!;
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    send.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onEvent).toHaveBeenCalledWith(
+      {
+        type: "USER_START",
+        idea: "Build from chat",
+        repoMode: "existing",
+        repoName: "owner/project",
+      },
+      expect.objectContaining({ text: "Build from chat" }),
+    );
+  });
+
+  it("starts planning from an editable panel brief", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    panel.toggle(true);
+    const idea = overlayHost().querySelector<HTMLTextAreaElement>('[data-ref="idea"]')!;
+    idea.value = "Build from panel";
+    idea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(onEvent).toHaveBeenLastCalledWith({
+      type: "USER_UPDATE_DRAFT",
+      idea: "Build from panel",
+      repoName: "owner/project",
+    });
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
+    expect(onEvent).toHaveBeenLastCalledWith({
+      type: "USER_START",
+      idea: "Build from panel",
+      repoMode: "existing",
+      repoName: "owner/project",
+    });
+  });
+
+  it("continues an existing conversation rather than starting a new plan", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    const history = document.createElement("div");
+    history.dataset["messageAuthorRole"] = "assistant";
+    history.textContent = "Existing project discussion";
+    document.getElementById("thread")!.prepend(history);
+    nativeComposer().textContent = "Start the next section";
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    document.getElementById("composer-submit-button")!.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onEvent).toHaveBeenCalledWith(
+      {
+        type: "USER_START",
+        idea: "Start the next section",
+        repoMode: "existing",
+        repoName: "owner/project",
+        resumeExisting: true,
+      },
+      expect.objectContaining({ text: "Start the next section" }),
+    );
+  });
+});
+
+describe("native composer exclusions", () => {
+  it("does not intercept an extension-owned Send or leave the guard enabled after failure", async () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render({ ...newRunState("conversation-1", 1), repoName: "owner/project" });
+    nativeComposer().textContent = "Continue the project";
+    const send = document.getElementById("composer-submit-button")!;
+    const click = () => new MouseEvent("click", { bubbles: true, cancelable: true });
+    const owned = click();
+    await expect(
+      panel.withNativeComposerAccess(async () => {
+        send.dispatchEvent(owned);
+        throw new Error("submission failed");
+      }),
+    ).rejects.toThrow("submission failed");
+    expect(owned.defaultPrevented).toBe(false);
+    expect(onEvent).not.toHaveBeenCalled();
+    const manual = click();
+    send.dispatchEvent(manual);
+    expect(manual.defaultPrevented).toBe(true);
+    expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not intercept native Enter without a repository or with attachments", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    const state = newRunState("conversation-1", 1);
+    panel.render(state);
+    const editor = nativeComposer();
+    editor.textContent = "Normal chat";
+    const enter = () =>
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    const withoutRepo = enter();
+    editor.dispatchEvent(withoutRepo);
+    expect(withoutRepo.defaultPrevented).toBe(false);
+    panel.render({ ...state, repoName: "owner/project" });
+    const attachments = document.createElement("div");
+    attachments.dataset["composerAttachments"] = "";
+    attachments.textContent = "attachment";
+    nativeForm().append(attachments);
+    const withAttachment = enter();
+    editor.dispatchEvent(withAttachment);
+    expect(withAttachment.defaultPrevented).toBe(false);
+    expect(onEvent).not.toHaveBeenCalled();
   });
 });
 

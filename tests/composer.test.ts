@@ -94,8 +94,80 @@ describe("staged composer recovery", () => {
   });
 });
 
+describe("native multiline insertion", () => {
+  function installPasteFixture(): void {
+    class ClipboardData {
+      private readonly entries = new Map<string, string>();
+      setData(type: string, value: string): void {
+        this.entries.set(type, value);
+      }
+      getData(type: string): string {
+        return this.entries.get(type) ?? "";
+      }
+    }
+    class PasteEvent extends Event {
+      readonly clipboardData: ClipboardData;
+      constructor(type: string, init: EventInit & { clipboardData: ClipboardData }) {
+        super(type, init);
+        this.clipboardData = init.clipboardData;
+      }
+    }
+    vi.stubGlobal("DataTransfer", ClipboardData);
+    vi.stubGlobal("ClipboardEvent", PasteEvent);
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("preserves blank lines and escaped literal markup through native paste", async () => {
+    installPasteFixture();
+    const editor = mountComposer("");
+    const prompt = "first\n\n<owner/repo> & literal";
+    editor.addEventListener("paste", (event) => {
+      const data = (event as ClipboardEvent).clipboardData!;
+      expect(data.getData("text/plain")).toBe(prompt);
+      editor.innerHTML = data.getData("text/html");
+    });
+    expect(await insertPrompt(prompt)).toEqual({ ok: true, strategy: "paste" });
+    expect(composerMatchesPrompt(prompt)).toBe(true);
+    expect(editor.querySelector("owner")).toBeNull();
+  });
+
+  it("waits for a delayed native editor update without appending another prompt", async () => {
+    vi.useFakeTimers();
+    installPasteFixture();
+    const editor = mountComposer("");
+    const prompt = "Resume\n\nCurrent project";
+    const paste = vi.fn((event: Event) => {
+      const html = (event as ClipboardEvent).clipboardData!.getData("text/html");
+      editor.textContent = "Resume";
+      setTimeout(() => {
+        editor.innerHTML = html;
+      }, 250);
+    });
+    editor.addEventListener("paste", paste);
+    const pending = insertPrompt(prompt);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toEqual({ ok: true, strategy: "paste" });
+    expect(paste).toHaveBeenCalledTimes(1);
+    expect(composerMatchesPrompt(prompt)).toBe(true);
+  });
+
+  it("preserves a truly incomplete insertion and does not send it", async () => {
+    vi.useFakeTimers();
+    installPasteFixture();
+    const editor = mountComposer("");
+    editor.addEventListener("paste", () => {
+      editor.textContent = "Resume";
+    });
+    const pending = insertPrompt("Resume\n\nCurrent project");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toEqual({ ok: false, error: "incomplete insertion; draft preserved" });
+    expect(editor.textContent).toBe("Resume");
+  });
+});
+
 describe("native form submission", () => {
-  it("submits through the current native form with its actual submitter", async () => {
+  it("activates the Send button and submits the current form with its actual submitter", async () => {
     document.body.innerHTML =
       '<main><form data-chatgpt-composer><div id="prompt-textarea" role="textbox" contenteditable="true">continue</div><button aria-label="Send" type="submit">Send</button></form></main>';
     const form = document.querySelector("form")!;
@@ -112,7 +184,48 @@ describe("native form submission", () => {
 
     expect(await clickSend("continue", () => false)).toEqual({ ok: true });
     expect(submit).toHaveBeenCalledTimes(1);
-    expect(click).not.toHaveBeenCalled();
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("honors a submit button whose native click handler owns submission", async () => {
+    document.body.innerHTML =
+      '<main><form data-chatgpt-composer><div id="prompt-textarea" contenteditable="true"></div><button id="composer-submit-button" aria-label="Send prompt" type="submit">Send</button></form></main>';
+    const form = document.querySelector("form")!;
+    const editor = document.getElementById("prompt-textarea")!;
+    const button = form.querySelector("button")!;
+    const prompt = "Continue the existing project.\n\nResume from the checkpoint.";
+    editor.textContent = prompt;
+    const click = vi.fn((event: Event) => {
+      event.preventDefault();
+      expect(composerMatchesPrompt(prompt)).toBe(true);
+      editor.textContent = "";
+    });
+    const submit = vi.fn((event: Event) => event.preventDefault());
+    button.addEventListener("click", click);
+    form.addEventListener("submit", submit);
+
+    expect(await insertPrompt(prompt)).toEqual({ ok: true, strategy: "staged" });
+    expect(await clickSend(prompt, () => false)).toEqual({ ok: true });
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+    expect(composerIsEmpty()).toBe(true);
+  });
+});
+
+describe("native Send discovery", () => {
+  it("prefers the explicitly labeled Send over a reused voice control id", async () => {
+    document.body.innerHTML =
+      '<main><form data-chatgpt-composer><div id="prompt-textarea" contenteditable="true">continue</div><button id="composer-submit-button" aria-label="Start voice mode" type="button"></button><button aria-label="Send" type="button"></button></form></main>';
+    const voice = document.getElementById("composer-submit-button")!;
+    const send = document.querySelector('[aria-label="Send"]')!;
+    const editor = document.getElementById("prompt-textarea")!;
+    const wrong = vi.fn();
+    voice.addEventListener("click", wrong);
+    send.addEventListener("click", () => {
+      editor.textContent = "";
+    });
+    expect(await clickSend("continue", () => false)).toEqual({ ok: true });
+    expect(wrong).not.toHaveBeenCalled();
   });
 });
 

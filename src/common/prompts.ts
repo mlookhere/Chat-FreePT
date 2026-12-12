@@ -243,9 +243,11 @@ export interface PlanPromptInput {
   idea: string;
   repo: string;
   templateRepo: string;
+  resumeExisting?: true;
 }
 
 export function buildPlanPrompt(input: PlanPromptInput): string {
+  if (input.resumeExisting) return buildExistingProjectPrompt(input);
   return renderTemplate(PLAN_TEMPLATE, {
     REPO_LOCK: repositoryLockBlock(input.repo),
     MCP_PREFLIGHT: buildMcpPreflight(input.repo),
@@ -256,6 +258,19 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
     CI_CONTRACT: CI_CONTRACT_BLOCK,
     MARKER: MARKER_BLOCK,
   });
+}
+
+function buildExistingProjectPrompt(input: PlanPromptInput): string {
+  return [
+    "# Chat FreePT protocol — attach to existing conversation",
+    repositoryLockBlock(input.repo),
+    buildMcpPreflight(input.repo),
+    ULTRA_CODE_CONTRACT,
+    "Continue the project already discussed in this conversation. Inspect its existing master plan, control Issue, Issues, branches, PRs and Actions before acting. Reuse existing progress and do not reseed the repository, restart planning, or duplicate completed work. If no durable plan exists, create only the missing records for the current project.",
+    `## Current user request\n\n${input.idea.trim()}`,
+    CI_CONTRACT_BLOCK,
+    MARKER_BLOCK,
+  ].join("\n\n");
 }
 
 export function buildDevelopPrompt(settings: Settings, repo: string): string {

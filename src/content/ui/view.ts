@@ -107,7 +107,6 @@ export function panelViewKey(state: RunState, passive: boolean): string {
     state.pauseReason,
     state.errorCode,
     state.planSummary,
-    state.status === "idle" ? state.idea : "",
     state.repo,
     state.lastUserText,
     checkpointViewKey(state.lastMarker),
@@ -231,11 +230,11 @@ export function updatePanelDynamic(
 
 export function updateDiagnosticsDom(panel: HTMLElement, status: DiagnosticsStatus): void {
   const summary = panel.querySelector<HTMLElement>('[data-section="diagnostics"] > summary');
-  if (summary) {
-    summary.textContent = status.recording ? `Diagnostics · ${status.records}` : "Diagnostics";
-  }
+  const title = status.recording ? `Diagnostics · ${status.records}` : "Diagnostics";
+  if (summary && summary.textContent !== title) summary.textContent = title;
   const line = panel.querySelector<HTMLElement>('[data-ref="diagnostics-status"]');
-  if (line) line.textContent = diagnosticsStatusText(status);
+  const message = diagnosticsStatusText(status);
+  if (line && line.textContent !== message) line.textContent = message;
 
   setActionDisabled(panel, "diagnostics-start", status.recording);
   setActionDisabled(panel, "diagnostics-stop", !status.recording);
@@ -253,7 +252,7 @@ function diagnosticsStatusText(status: DiagnosticsStatus): string {
 
 function setActionDisabled(panel: HTMLElement, action: string, disabled: boolean): void {
   const button = panel.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
-  if (button) button.disabled = disabled;
+  if (button && button.disabled !== disabled) button.disabled = disabled;
 }
 
 function statusBodyHtml(state: RunState): string {
@@ -419,11 +418,14 @@ function ideaFormHtml(state: RunState): string {
   return `
     <h3>What should ChatGPT build for you?</h3>
     ${repoField}
-    <p class="cfpt-note">Describe your project in the native chat composer, then start planning.</p>
-    ${state.idea.trim() ? `<p class="cfpt-message-preview">Saved brief: ${esc(state.idea)}</p><button class="cfpt-btn" type="button" data-action="startsaved">Start saved brief</button>` : ""}
+    <div class="cfpt-field">
+      <label for="cfpt-project-idea">Describe your project</label>
+      <textarea id="cfpt-project-idea" data-ref="idea" rows="3" placeholder="What should ChatGPT build?">${esc(state.idea)}</textarea>
+    </div>
+    <p class="cfpt-note">Start or resume here, or send a plain-text brief in chat after choosing a repository. Existing conversations retain their project context. Attachments stay in native chat.</p>
     <p class="cfpt-note" data-ref="brief-error" role="status"></p>
     <button class="cfpt-btn" type="button" data-action="setup-open">Repository setup</button>
-    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="start">Start planning</button>
+    <button class="cfpt-btn cfpt-btn-primary" type="button" data-action="start">Start / resume project</button>
   `;
 }
 

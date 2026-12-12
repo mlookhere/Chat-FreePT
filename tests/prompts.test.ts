@@ -52,6 +52,16 @@ describe("repository-scoped prompts", () => {
     expect(prompt).not.toContain("PLAN_READY");
   });
 
+  it("attaches to an existing conversation without repeating the scaffold plan", () => {
+    const prompt = buildPlanPrompt({ ...planInput, resumeExisting: true });
+    expect(prompt).toContain("attach to existing conversation");
+    expect(prompt).toContain(planInput.idea);
+    expect(prompt).toContain("do not reseed");
+    expect(prompt).toContain(repositoryLockBlock(REPO));
+    expect(prompt).not.toContain("Build a master plan for:");
+    expect(prompt).not.toContain("copy .chatfreept/");
+  });
+
   it("preflights the selected repo without setup boilerplate or raw status tokens", () => {
     const prompt = buildMcpPreflight(REPO);
     expect(prompt).toContain(REPO);

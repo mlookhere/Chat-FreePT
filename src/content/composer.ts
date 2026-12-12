@@ -8,6 +8,7 @@ export interface InsertResult {
 }
 
 const NEVER_CANCEL = (): boolean => false;
+const INSERT_SETTLE_MS = 750;
 
 function normalized(text: string | null | undefined): string {
   return (text ?? "").replace(/\s+/g, "");
@@ -122,14 +123,15 @@ function nextFrame(): Promise<void> {
 }
 
 /**
- * Primary strategy: a synthetic paste. ProseMirror's paste handler parses multi-line
- * plain text into proper paragraph nodes and updates the real editor state, and it never
- * touches the user's actual clipboard.
+ * Primary strategy: a synthetic paste with plain-text and escaped paragraph HTML.
+ * ProseMirror can preserve blank lines through HTML parsing and update its editor state
+ * without touching the user's actual clipboard.
  */
 function pasteInsert(el: HTMLElement, text: string): boolean {
   try {
     const data = new DataTransfer();
     data.setData("text/plain", text);
+    data.setData("text/html", promptParagraphs(text).innerHTML);
     const event = new ClipboardEvent("paste", {
       clipboardData: data,
       bubbles: true,
@@ -154,19 +156,22 @@ function execInsert(el: HTMLElement, text: string): boolean {
   }
 }
 
+/** Preserve empty paragraphs instead of letting plain-text paste collapse blank lines. */
+function promptParagraphs(text: string): HTMLElement {
+  const container = document.createElement("div");
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const paragraph = document.createElement("p");
+    if (line) paragraph.textContent = line;
+    else paragraph.appendChild(document.createElement("br"));
+    container.appendChild(paragraph);
+  }
+  return container;
+}
+
 /** Last resort: write paragraph nodes directly and tell React via an input event. */
 function domInsert(el: HTMLElement, text: string): boolean {
   try {
-    el.textContent = "";
-    for (const line of text.split("\n")) {
-      const p = document.createElement("p");
-      if (line === "") {
-        p.appendChild(document.createElement("br"));
-      } else {
-        p.textContent = line;
-      }
-      el.appendChild(p);
-    }
+    el.replaceChildren(...promptParagraphs(text).childNodes);
     el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
     return true;
   } catch (err) {
@@ -242,13 +247,30 @@ async function attemptInsertion(
     return { ok: false, error: "composer changed before insertion" };
   }
   const attempted = strategy(el, text);
-  await nextFrame();
-  if (isCancelled()) return { ok: false, error: "insert cancelled" };
-  if (query("composer") !== el) return { ok: false, error: "composer replaced during insertion" };
-  if (attempted && !composerHasProtectedContent(el) && composerMatchesPrompt(text)) {
-    log.debug(`insertPrompt ok via ${name}`);
-    return { ok: true, strategy: name };
-  }
+  return verifyInsertion(el, text, name, attempted, isCancelled);
+}
+
+async function verifyInsertion(
+  el: HTMLElement,
+  text: string,
+  name: string,
+  attempted: boolean,
+  isCancelled: () => boolean,
+): Promise<InsertResult | null> {
+  const deadline = Date.now() + (attempted ? INSERT_SETTLE_MS : 50);
+  do {
+    await nextFrame();
+    if (isCancelled()) return { ok: false, error: "insert cancelled" };
+    if (query("composer") !== el) return { ok: false, error: "composer replaced during insertion" };
+    if (composerHasProtectedContent(el)) {
+      return { ok: false, error: "chat contains attachments or rich content; draft preserved" };
+    }
+    if (composerMatchesPrompt(text)) {
+      log.debug(`insertPrompt ok via ${name}`);
+      return { ok: true, strategy: name };
+    }
+  } while (Date.now() < deadline);
+
   if (!composerIsEmpty()) {
     return { ok: false, error: "incomplete insertion; draft preserved" };
   }
@@ -291,21 +313,6 @@ function waitFor<T>(
     };
     attempt();
   });
-}
-
-function submitNativeButton(button: HTMLButtonElement): void {
-  const form = button.form;
-  if (
-    button.type === "submit" &&
-    form &&
-    form === query("composer")?.closest("form") &&
-    form.matches('form[data-chatgpt-composer], form[data-type="unified-composer"]') &&
-    typeof form.requestSubmit === "function"
-  ) {
-    form.requestSubmit(button);
-    return;
-  }
-  button.click();
 }
 
 function sendBlockReason(editor: Element, isStreaming: () => boolean): string | null {
@@ -355,7 +362,9 @@ export async function clickSend(
     const blocked = stagedSendBlockReason(btn, editor, prompt, isStreaming);
     if (blocked) return { ok: false, error: blocked };
 
-    submitNativeButton(btn);
+    // Native activation runs ChatGPT's click handler and the form's default submit action.
+    // requestSubmit() alone bypasses button click handlers.
+    btn.click();
     const confirmed = await waitFor(
       () => (isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null),
       5000,

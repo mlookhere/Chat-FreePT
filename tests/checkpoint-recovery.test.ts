@@ -78,6 +78,65 @@ describe("saved conversation recovery", () => {
     expect(completedCheckpoint("c1")).toBeNull();
   });
 
+  it("recovers a matching preselected repo but rejects a different repo", () => {
+    fixture();
+    const message = completedCheckpoint("c1")!;
+    const event = {
+      type: "RESTORE_CHECKPOINT" as const,
+      marker: message.marker!,
+      assistantKey: message.key,
+    };
+    const state = newRunState("c1", 1);
+    const matching = reduce({ ...state, repoName: "owner/project" }, event, DEFAULT_SETTINGS);
+    expect(matching.state.status).toBe("paused");
+    const foreign = { ...state, repoName: "owner/other" };
+    expect(reduce(foreign, event, DEFAULT_SETTINGS).state).toBe(foreign);
+  });
+
+  it("persists existing-conversation mode across initial prompt retry", () => {
+    const started = reduce(
+      newRunState("c1", 1),
+      {
+        type: "USER_START",
+        idea: "Next section",
+        repoMode: "existing",
+        repoName: "owner/project",
+        resumeExisting: true,
+      },
+      DEFAULT_SETTINGS,
+    );
+    expect(started.state).toMatchObject({
+      phase: "developing",
+      initialPlanPending: true,
+      resumeExisting: true,
+    });
+    const paused = reduce(started.state, { type: "USER_PAUSE" }, DEFAULT_SETTINGS);
+    const resumed = reduce(paused.state, { type: "USER_RESUME" }, DEFAULT_SETTINGS);
+    expect(resumed.state.resumeExisting).toBe(true);
+    expect(resumed.effects).toContainEqual({ do: "insertAndSend", kind: "plan" });
+  });
+
+  it("retries a failed checkpoint continuation without restarting the project", () => {
+    fixture();
+    const message = completedCheckpoint("c1")!;
+    const restored = reduce(
+      newRunState("c1", 1),
+      { type: "RESTORE_CHECKPOINT", marker: message.marker!, assistantKey: message.key },
+      DEFAULT_SETTINGS,
+    ).state;
+    const resumed = reduce(restored, { type: "USER_RESUME" }, DEFAULT_SETTINGS).state;
+    const inserting = reduce(resumed, { type: "COOLDOWN_ELAPSED" }, DEFAULT_SETTINGS).state;
+    const failed = reduce(
+      inserting,
+      { type: "INSERT_FAIL", detail: "incomplete insertion; draft preserved" },
+      DEFAULT_SETTINGS,
+    ).state;
+    const retry = reduce(failed, { type: "USER_RESUME" }, DEFAULT_SETTINGS);
+    expect(retry.state.status).toBe("cooldown");
+    expect(retry.state.repo).toBe("owner/project");
+    expect(retry.state.phase).toBe("developing");
+  });
+
   it("restores the repository and checkpoint without sending until explicitly resumed", () => {
     fixture();
     const message = completedCheckpoint("c1")!;
