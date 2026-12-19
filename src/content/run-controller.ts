@@ -972,7 +972,8 @@ export class RunController {
     for (let retry = 0; retry <= COMPOSER_BUSY_RETRIES; retry += 1) {
       if (this.insertionCancelled(epoch)) return false;
       if (
-        composerIsEmpty() || composerMatchesPrompt(prompt, promptFormatting(kind, this.state.idea))
+        composerIsEmpty() ||
+        composerMatchesPrompt(prompt, promptFormatting(kind, this.state.idea))
       ) {
         return true;
       }
