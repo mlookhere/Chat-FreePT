@@ -6,7 +6,8 @@ Refs #186. This is a candidate, not a production release.
 
 Integration baseline: `7d16862aa829e4b2c1d82a67ab177e4f5b36e054`.
 Production rollback reference: `main@2c05b83aa6dc4854ba81b146e4a1075364a209d6` (0.3.0).
-The current candidate is 0.10.4, restoring explicit missing-marker recovery and
+The current candidate is 0.10.5, a behavior-preserving Send retry refactor for
+CI complexity compliance. Version 0.10.4 restored explicit missing-marker recovery and
 native whitespace-compatible continuation prompts. The manual Send trace shows
 a successful generation request; the Resume trace shows a synthetic streaming
 state and reprocessing of an already-completed unmarked reply without a send.

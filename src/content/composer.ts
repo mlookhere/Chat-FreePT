@@ -354,6 +354,23 @@ function sendConfirmed(editor: Element | null, isStreaming: () => boolean): true
   return isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null;
 }
 
+function prepareSendRetry(
+  button: HTMLButtonElement,
+  editor: Element | null,
+  matchesPrompt: () => boolean,
+  isStreaming: () => boolean,
+): string | null {
+  if (query("composer") !== editor || !matchesPrompt()) {
+    return "send not confirmed; composer changed";
+  }
+  log.warn("send click did not take; escaping popovers and retrying once");
+  const blocked = stagedSendBlockReason(button, editor, matchesPrompt, isStreaming);
+  if (blocked) return blocked;
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  (query("composer") as HTMLElement | null)?.focus();
+  return null;
+}
+
 export interface SendResult {
   ok: boolean;
   error?: string;
@@ -386,22 +403,11 @@ export async function clickSend(
     // Native activation runs ChatGPT's click handler and the form's default submit action.
     // requestSubmit() alone bypasses button click handlers.
     btn.click();
-    const confirmed = await waitFor(
-      () => sendConfirmed(editor, isStreaming),
-      5000,
-      150,
-      isCancelled,
-    );
+    const confirmed = await waitFor(() => sendConfirmed(editor, isStreaming), 5000, 150, isCancelled);
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (confirmed) return { ok: true };
-    if (query("composer") !== editor || !matchesPrompt()) {
-      return { ok: false, error: "send not confirmed; composer changed" };
-    }
-    log.warn("send click did not take; escaping popovers and retrying once");
-    const retryBlocked = stagedSendBlockReason(btn, editor, matchesPrompt, isStreaming);
+    const retryBlocked = prepareSendRetry(btn, editor, matchesPrompt, isStreaming);
     if (retryBlocked) return { ok: false, error: retryBlocked };
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    (query("composer") as HTMLElement | null)?.focus();
   }
   return { ok: false, error: "send click did not take after retry" };
 }
