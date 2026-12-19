@@ -909,11 +909,7 @@ export class RunController {
     if (this.insertionCancelled(epoch)) return;
 
     const cancelled = (): boolean => this.insertionCancelled(epoch);
-    const inserted = await insertPrompt(
-      prompt,
-      cancelled,
-      promptFormatting(kind, this.state.idea),
-    );
+    const inserted = await insertPrompt(prompt, cancelled, promptFormatting(kind, this.state.idea));
     this.onDiagnosticEvent({
       kind: "composer-insert",
       detail: {
