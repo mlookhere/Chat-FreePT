@@ -4,10 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import * as prettier from "prettier";
 
-const paths = [
-  "src/content/composer.ts",
-  "src/content/run-controller.ts"
-];
+const paths = ["src/content/run-controller.ts"];
 if (prettier.version !== "3.9.6") throw new Error("Unexpected formatter version");
 const root = "artifacts/ci/formatter";
 const sourceHead = await readFile("diagnostics/formatter/source-head.txt", "utf8");

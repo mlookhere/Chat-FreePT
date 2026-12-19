@@ -21,6 +21,7 @@ import {
   composerMatchesPrompt,
   insertPrompt,
   type NativeDraft,
+  type PromptFormatting,
 } from "./composer";
 import type { ControllerDiagnosticEvent } from "./diagnostics";
 import { isExtensionContextInvalidated } from "./extension-context";
@@ -265,9 +266,7 @@ export class RunController {
     return { ...resume, resumeMode: "wait" };
   }
 
-  private prepareIdleResume(
-    resume: Extract<MachineEvent, { type: "USER_RESUME" }>,
-  ): MachineEvent {
+  private prepareIdleResume(resume: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
     const message = lastMessageRole() === "assistant" ? lastAssistantMessage() : null;
     if (!message || !this.state.repo) return resume;
     const marker = message.marker ?? parseMarker(message.text);
@@ -910,10 +909,15 @@ export class RunController {
     if (this.insertionCancelled(epoch)) return;
 
     const cancelled = (): boolean => this.insertionCancelled(epoch);
-    const inserted = await insertPrompt(prompt, cancelled, isProtocolContinuation(kind));
+    const inserted = await insertPrompt(prompt, cancelled, promptFormatting(kind, this.state.idea));
     this.onDiagnosticEvent({
       kind: "composer-insert",
-      detail: { ok: inserted.ok, strategy: inserted.strategy, error: inserted.error },
+      detail: {
+        ok: inserted.ok,
+        strategy: inserted.strategy,
+        error: inserted.error,
+        ...inserted.verification,
+      },
     });
     if (cancelled()) return;
     if (!inserted.ok) {
@@ -967,7 +971,9 @@ export class RunController {
 
     for (let retry = 0; retry <= COMPOSER_BUSY_RETRIES; retry += 1) {
       if (this.insertionCancelled(epoch)) return false;
-      if (composerIsEmpty() || composerMatchesPrompt(prompt, isProtocolContinuation(kind))) {
+      if (
+        composerIsEmpty() || composerMatchesPrompt(prompt, promptFormatting(kind, this.state.idea))
+      ) {
         return true;
       }
       if (retry === COMPOSER_BUSY_RETRIES) {
@@ -1037,7 +1043,7 @@ export class RunController {
       () => this.watcher.isStreaming(),
       cancelled,
       this.authorizeSend,
-      isProtocolContinuation(kind),
+      promptFormatting(kind, this.state.idea),
     );
     this.onDiagnosticEvent({
       kind: "composer-send",
@@ -1089,7 +1095,11 @@ export class RunController {
   }
 }
 
-function isProtocolContinuation(kind: PromptKind): boolean {
+function promptFormatting(kind: PromptKind, idea: string): PromptFormatting {
+  if (kind === "plan") {
+    const brief = idea.trim();
+    return /[\r\n\t]|\s{2,}/.test(brief) ? { verbatim: brief } : true;
+  }
   return kind === "continue" || kind === "contract_refresh" || kind === "nudge";
 }
 
