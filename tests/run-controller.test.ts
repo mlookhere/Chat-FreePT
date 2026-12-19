@@ -248,6 +248,26 @@ describe("RunController continuation recovery", () => {
   });
 });
 
+describe("RunController initial prompt formatting", () => {
+  it.each([
+    ["build it", true],
+    ["build it\n  with indentation", { verbatim: "build it\n  with indentation" }],
+  ])("uses the same initial prompt verification for insertion and Send", async (idea, mode) => {
+    const controller = makeController();
+    controller.dispatch({
+      type: "USER_START",
+      idea: idea as string,
+      repoMode: "existing",
+      repoName: "owner/project",
+    });
+    await flushAsync();
+    expect(mocks.insertPrompt.mock.calls[0]?.[2]).toEqual(mode);
+    expect(mocks.clickSend.mock.calls[0]?.[4]).toEqual(mode);
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+});
+
 describe("RunController initial planning recovery", () => {
   const start = {
     type: "USER_START",

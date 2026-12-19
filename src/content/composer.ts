@@ -5,7 +5,14 @@ export interface InsertResult {
   ok: boolean;
   strategy?: string;
   error?: string;
+  verification?: {
+    expectedLength: number;
+    actualLength: number;
+    whitespaceMatch: boolean;
+  };
 }
+
+export type PromptFormatting = boolean | { verbatim: string };
 
 const NEVER_CANCEL = (): boolean => false;
 const INSERT_SETTLE_MS = 750;
@@ -60,10 +67,38 @@ function canonicalPrompt(text: string, protocolFormatting: boolean): string {
   return protocolFormatting ? canonical.replace(/\s+/g, " ") : canonical;
 }
 
-/** Generated continuation instructions tolerate native whitespace reflow, never lost words. */
-export function composerMatchesPrompt(text: string, protocolFormatting = false): boolean {
-  const expected = canonicalPrompt(text, protocolFormatting);
-  return expected.length > 0 && canonicalPrompt(composerText(), protocolFormatting) === expected;
+/** Match a unique protected span at its original position in the reflowed protocol. */
+function matchesVerbatim(actual: string, expected: string, verbatim: string): boolean {
+  const brief = canonicalPrompt(verbatim, false);
+  const start = expected.indexOf(brief);
+  if (!brief || start < 0 || start !== expected.lastIndexOf(brief)) return false;
+  const prefix = canonicalPrompt(expected.slice(0, start), true);
+  const suffix = canonicalPrompt(expected.slice(start + brief.length), true);
+  for (let pos = actual.indexOf(brief); pos >= 0; pos = actual.indexOf(brief, pos + 1)) {
+    if (
+      canonicalPrompt(actual.slice(0, pos), true) === prefix &&
+      canonicalPrompt(actual.slice(pos + brief.length), true) === suffix
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Generated protocol instructions tolerate whitespace reflow, never lost words. */
+export function composerMatchesPrompt(
+  text: string,
+  protocolFormatting: PromptFormatting = false,
+): boolean {
+  const expected = canonicalPrompt(text, false);
+  const actual = canonicalPrompt(composerText(), false);
+  if (!expected) return false;
+  if (actual === expected) return true;
+  if (!protocolFormatting) return false;
+  if (canonicalPrompt(actual, true) !== canonicalPrompt(expected, true)) return false;
+  return (
+    protocolFormatting === true || matchesVerbatim(actual, expected, protocolFormatting.verbatim)
+  );
 }
 
 function focusComposer(el: HTMLElement): void {
@@ -199,7 +234,7 @@ function extensionFieldFocused(): boolean {
 export async function insertPrompt(
   text: string,
   isCancelled: () => boolean = NEVER_CANCEL,
-  protocolFormatting = false,
+  protocolFormatting: PromptFormatting = false,
 ): Promise<InsertResult> {
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
 
@@ -225,7 +260,7 @@ async function tryInsertionStrategies(
   el: HTMLElement,
   text: string,
   isCancelled: () => boolean,
-  protocolFormatting: boolean,
+  protocolFormatting: PromptFormatting,
 ): Promise<InsertResult> {
   for (const [name, strategy] of STRATEGIES) {
     const result = await attemptInsertion(
@@ -247,7 +282,7 @@ async function attemptInsertion(
   name: string,
   strategy: (el: HTMLElement, text: string) => boolean,
   isCancelled: () => boolean,
-  protocolFormatting: boolean,
+  protocolFormatting: PromptFormatting,
 ): Promise<InsertResult | null> {
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
   if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
@@ -268,7 +303,7 @@ async function verifyInsertion(
   name: string,
   attempted: boolean,
   isCancelled: () => boolean,
-  protocolFormatting: boolean,
+  protocolFormatting: PromptFormatting,
 ): Promise<InsertResult | null> {
   const deadline = Date.now() + (attempted ? INSERT_SETTLE_MS : 50);
   do {
@@ -285,7 +320,16 @@ async function verifyInsertion(
   } while (Date.now() < deadline);
 
   if (!composerIsEmpty()) {
-    return { ok: false, error: "incomplete insertion; draft preserved" };
+    const actual = composerText();
+    return {
+      ok: false,
+      error: "incomplete insertion; draft preserved",
+      verification: {
+        expectedLength: text.length,
+        actualLength: actual.length,
+        whitespaceMatch: canonicalPrompt(actual, true) === canonicalPrompt(text, true),
+      },
+    };
   }
   return null;
 }
@@ -385,7 +429,7 @@ export async function clickSend(
   isStreaming: () => boolean,
   isCancelled: () => boolean = NEVER_CANCEL,
   authorizeSend: () => Promise<boolean> = async () => true,
-  protocolFormatting = false,
+  protocolFormatting: PromptFormatting = false,
 ): Promise<SendResult> {
   const matchesPrompt = (): boolean => composerMatchesPrompt(prompt, protocolFormatting);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -403,7 +447,12 @@ export async function clickSend(
     // Native activation runs ChatGPT's click handler and the form's default submit action.
     // requestSubmit() alone bypasses button click handlers.
     btn.click();
-    const confirmed = await waitFor(() => sendConfirmed(editor, isStreaming), 5000, 150, isCancelled);
+    const confirmed = await waitFor(
+      () => sendConfirmed(editor, isStreaming),
+      5000,
+      150,
+      isCancelled,
+    );
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (confirmed) return { ok: true };
     const retryBlocked = prepareSendRetry(btn, editor, matchesPrompt, isStreaming);

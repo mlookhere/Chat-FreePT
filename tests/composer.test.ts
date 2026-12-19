@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildPlanPrompt } from "../src/common/prompts";
 import {
   clickSend,
   composerIsEmpty,
@@ -152,15 +153,20 @@ describe("native multiline insertion", () => {
     expect(composerMatchesPrompt(prompt)).toBe(true);
   });
 
-  it("accepts native whitespace reflow for continuation prompts and activates Send once", async () => {
+  it.each([
+    ["continuation", "Resume the project.\n\n  Verify the status."],
+    [
+      "initial planning",
+      buildPlanPrompt({ idea: "build it", repo: "owner/project", templateRepo: "owner/template" }),
+    ],
+  ])("accepts native whitespace reflow for %s and activates Send once", async (_kind, prompt) => {
     installPasteFixture();
     document.body.innerHTML =
       '<main><form><div id="prompt-textarea" contenteditable="true"></div><button aria-label="Send" type="button">Send</button></form></main>';
     const editor = document.getElementById("prompt-textarea")!;
     const button = document.querySelector("button")!;
-    const prompt = "Resume the project.\n\n  Verify the status.";
     editor.addEventListener("paste", () => {
-      editor.innerHTML = "<p>Resume the project.</p><p>Verify the status.</p>";
+      editor.textContent = prompt.replace(/\s+/g, " ");
     });
     const click = vi.fn(() => {
       editor.textContent = "";
@@ -190,8 +196,35 @@ describe("native multiline insertion", () => {
     });
     const pending = insertPrompt("Resume\n\nCurrent project");
     await vi.advanceTimersByTimeAsync(1000);
-    expect(await pending).toEqual({ ok: false, error: "incomplete insertion; draft preserved" });
+    expect(await pending).toEqual({
+      ok: false,
+      error: "incomplete insertion; draft preserved",
+      verification: { expectedLength: 23, actualLength: 6, whitespaceMatch: false },
+    });
     expect(editor.textContent).toBe("Resume");
+  });
+});
+
+describe("formatted planning briefs", () => {
+  it("accepts wrapper reflow but preserves the user brief's line breaks and indentation", () => {
+    const brief = "Example:\n  code line";
+    const prompt = buildPlanPrompt({
+      idea: brief,
+      repo: "owner/project",
+      templateRepo: "owner/template",
+    });
+    const editor = mountComposer(
+      prompt
+        .split(brief)
+        .map((part) => part.replace(/\s+/g, " "))
+        .join(brief),
+    );
+    const mode = { verbatim: brief };
+    expect(composerMatchesPrompt(prompt, mode)).toBe(true);
+    editor.textContent = prompt.replace(/\s+/g, " ");
+    expect(composerMatchesPrompt(prompt, mode)).toBe(false);
+    editor.textContent = prompt.replace("code line", "wrong line");
+    expect(composerMatchesPrompt(prompt, mode)).toBe(false);
   });
 });
 
