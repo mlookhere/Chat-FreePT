@@ -20,7 +20,7 @@ export type MachineEvent =
   | { type: "USER_UPDATE_DRAFT"; idea: string; repoName: string }
   | { type: "USER_START_DEVELOPMENT" }
   | { type: "USER_PAUSE" }
-  | { type: "USER_RESUME"; lastUserText?: string; resumeMode?: "continue" | "wait" }
+  | { type: "USER_RESUME"; lastUserText?: string; resumeMode?: "continue" | "wait" | "recover" }
   | { type: "USER_STOP" }
   | { type: "USER_NEW_PROJECT" }
   | { type: "USER_REPLY"; text: string }
@@ -491,7 +491,24 @@ function resumeRun(
   delete state.pauseReason;
   delete state.errorCode;
 
-  if (event.resumeMode === "continue" && isContinuablePhase(state)) {
+  if (event.resumeMode === "wait") return reconcileResumedRun(ctx);
+  if (resumeCheckpoint(ctx, event.resumeMode)) return true;
+  if (event.resumeMode === "recover" && isContinuablePhase(state)) {
+    state.nudges = 1;
+    state.status = "inserting";
+    note(ctx, "info", "Resumed — requesting a fresh verified status");
+    ctx.effects.push({ do: "insertAndSend", kind: "nudge" }, { do: "badge", text: "RUN" });
+    return true;
+  }
+  return reconcileResumedRun(ctx);
+}
+
+function resumeCheckpoint(
+  ctx: ReduceContext,
+  mode: Extract<UserEvent, { type: "USER_RESUME" }>["resumeMode"],
+): boolean {
+  const state = ctx.state;
+  if (mode === "continue" && isContinuablePhase(state)) {
     state.lastLifecycleSignal = "checkpoint-resumed";
     note(ctx, "info", "Resumed from the completed checkpoint");
     handleContinue(ctx);
@@ -511,7 +528,11 @@ function resumeRun(
     return true;
   }
 
-  state.status = "streaming";
+  return false;
+}
+
+function reconcileResumedRun(ctx: ReduceContext): boolean {
+  ctx.state.status = "streaming";
   note(ctx, "info", "Resumed — re-checking conversation state");
   ctx.effects.push({ do: "reconcile" }, { do: "badge", text: "RUN" });
   return true;

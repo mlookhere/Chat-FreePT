@@ -52,16 +52,18 @@ function readComposer(el: HTMLElement): string {
   return el.innerText ?? el.textContent ?? "";
 }
 
-function canonicalPrompt(text: string): string {
-  return text
+function canonicalPrompt(text: string, protocolFormatting: boolean): string {
+  const canonical = text
     .replace(/\r\n?/g, "\n")
     .replace(/\u00a0/g, " ")
     .trim();
+  return protocolFormatting ? canonical.replace(/\s+/g, " ") : canonical;
 }
 
-export function composerMatchesPrompt(text: string): boolean {
-  const expected = canonicalPrompt(text);
-  return expected.length > 0 && canonicalPrompt(composerText()) === expected;
+/** Generated continuation instructions tolerate native whitespace reflow, never lost words. */
+export function composerMatchesPrompt(text: string, protocolFormatting = false): boolean {
+  const expected = canonicalPrompt(text, protocolFormatting);
+  return expected.length > 0 && canonicalPrompt(composerText(), protocolFormatting) === expected;
 }
 
 function focusComposer(el: HTMLElement): void {
@@ -197,6 +199,7 @@ function extensionFieldFocused(): boolean {
 export async function insertPrompt(
   text: string,
   isCancelled: () => boolean = NEVER_CANCEL,
+  protocolFormatting = false,
 ): Promise<InsertResult> {
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
 
@@ -212,19 +215,20 @@ export async function insertPrompt(
   if (composerHasProtectedContent(el)) {
     return { ok: false, error: "chat contains attachments or rich content; draft preserved" };
   }
-  if (composerMatchesPrompt(text)) return { ok: true, strategy: "staged" };
+  if (composerMatchesPrompt(text, protocolFormatting)) return { ok: true, strategy: "staged" };
   if (!composerIsEmpty()) return { ok: false, error: "the composer has your draft in it" };
 
-  return tryInsertionStrategies(el, text, isCancelled);
+  return tryInsertionStrategies(el, text, isCancelled, protocolFormatting);
 }
 
 async function tryInsertionStrategies(
   el: HTMLElement,
   text: string,
   isCancelled: () => boolean,
+  protocolFormatting: boolean,
 ): Promise<InsertResult> {
   for (const [name, strategy] of STRATEGIES) {
-    const result = await attemptInsertion(el, text, name, strategy, isCancelled);
+    const result = await attemptInsertion(el, text, name, strategy, isCancelled, protocolFormatting);
     if (result) return result;
   }
   return { ok: false, error: "no insertion strategy stuck" };
@@ -236,6 +240,7 @@ async function attemptInsertion(
   name: string,
   strategy: (el: HTMLElement, text: string) => boolean,
   isCancelled: () => boolean,
+  protocolFormatting: boolean,
 ): Promise<InsertResult | null> {
   if (isCancelled()) return { ok: false, error: "insert cancelled" };
   if (extensionFieldFocused()) return { ok: false, error: "finish editing the FreePT field" };
@@ -247,7 +252,7 @@ async function attemptInsertion(
     return { ok: false, error: "composer changed before insertion" };
   }
   const attempted = strategy(el, text);
-  return verifyInsertion(el, text, name, attempted, isCancelled);
+  return verifyInsertion(el, text, name, attempted, isCancelled, protocolFormatting);
 }
 
 async function verifyInsertion(
@@ -256,6 +261,7 @@ async function verifyInsertion(
   name: string,
   attempted: boolean,
   isCancelled: () => boolean,
+  protocolFormatting: boolean,
 ): Promise<InsertResult | null> {
   const deadline = Date.now() + (attempted ? INSERT_SETTLE_MS : 50);
   do {
@@ -265,7 +271,7 @@ async function verifyInsertion(
     if (composerHasProtectedContent(el)) {
       return { ok: false, error: "chat contains attachments or rich content; draft preserved" };
     }
-    if (composerMatchesPrompt(text)) {
+    if (composerMatchesPrompt(text, protocolFormatting)) {
       log.debug(`insertPrompt ok via ${name}`);
       return { ok: true, strategy: name };
     }
@@ -329,9 +335,12 @@ function stagedSendBlockReason(
   editor: Element | null,
   prompt: string,
   isStreaming: () => boolean,
+  protocolFormatting: boolean,
 ): string | null {
   if (sendButtonReady() !== button) return "send button changed";
-  if (!editor || !composerMatchesPrompt(prompt)) return "staged prompt changed; draft preserved";
+  if (!editor || !composerMatchesPrompt(prompt, protocolFormatting)) {
+    return "staged prompt changed; draft preserved";
+  }
   return sendBlockReason(editor, isStreaming);
 }
 
@@ -349,6 +358,7 @@ export async function clickSend(
   isStreaming: () => boolean,
   isCancelled: () => boolean = NEVER_CANCEL,
   authorizeSend: () => Promise<boolean> = async () => true,
+  protocolFormatting = false,
 ): Promise<SendResult> {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (isCancelled()) return { ok: false, error: "send cancelled" };
@@ -359,7 +369,7 @@ export async function clickSend(
       return { ok: false, error: "send ownership unavailable" };
     }
     const editor = query("composer");
-    const blocked = stagedSendBlockReason(btn, editor, prompt, isStreaming);
+    const blocked = stagedSendBlockReason(btn, editor, prompt, isStreaming, protocolFormatting);
     if (blocked) return { ok: false, error: blocked };
 
     // Native activation runs ChatGPT's click handler and the form's default submit action.
@@ -373,11 +383,11 @@ export async function clickSend(
     );
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (confirmed) return { ok: true };
-    if (query("composer") !== editor || !composerMatchesPrompt(prompt)) {
+    if (query("composer") !== editor || !composerMatchesPrompt(prompt, protocolFormatting)) {
       return { ok: false, error: "send not confirmed; composer changed" };
     }
     log.warn("send click did not take; escaping popovers and retrying once");
-    const retryBlocked = stagedSendBlockReason(btn, editor, prompt, isStreaming);
+    const retryBlocked = stagedSendBlockReason(btn, editor, prompt, isStreaming, protocolFormatting);
     if (retryBlocked) return { ok: false, error: retryBlocked };
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     (query("composer") as HTMLElement | null)?.focus();

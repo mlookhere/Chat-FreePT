@@ -6,8 +6,14 @@ Refs #186. This is a candidate, not a production release.
 
 Integration baseline: `7d16862aa829e4b2c1d82a67ab177e4f5b36e054`.
 Production rollback reference: `main@2c05b83aa6dc4854ba81b146e4a1075364a209d6` (0.3.0).
-The current candidate is 0.10.3, a patch for recorder mutation feedback and
-native Send discovery/ownership. Version 0.10.2 restored native Send activation.
+The current candidate is 0.10.4, restoring explicit missing-marker recovery and
+native whitespace-compatible continuation prompts. The manual Send trace shows
+a successful generation request; the Resume trace shows a synthetic streaming
+state and reprocessing of an already-completed unmarked reply without a send.
+The archived 0.8.6 runtime had explicit missing-marker recovery and a permissive
+98% character-count check. Restore the recovery behavior, but compare the full
+text with whitespace reflow allowed only for generated continuation instructions.
+Version 0.10.3 addressed recorder mutation feedback and native Send discovery/ownership. Version 0.10.2 restored native Send activation.
 The Spaces capture showed a native Send control appearing after Resume, with
 no recorded Send click or identifiable generation request. The sanitized capture
 does not establish the exact live submission blocker. Recorder status updates

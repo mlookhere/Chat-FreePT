@@ -152,6 +152,35 @@ describe("native multiline insertion", () => {
     expect(composerMatchesPrompt(prompt)).toBe(true);
   });
 
+  it("accepts native whitespace reflow for continuation prompts and activates Send once", async () => {
+    installPasteFixture();
+    document.body.innerHTML =
+      '<main><form><div id="prompt-textarea" contenteditable="true"></div><button aria-label="Send" type="button">Send</button></form></main>';
+    const editor = document.getElementById("prompt-textarea")!;
+    const button = document.querySelector("button")!;
+    const prompt = "Resume the project.\n\n  Verify the status.";
+    editor.addEventListener("paste", () => {
+      editor.innerHTML = "<p>Resume the project.</p><p>Verify the status.</p>";
+    });
+    const click = vi.fn(() => {
+      editor.textContent = "";
+    });
+    button.addEventListener("click", click);
+    const idle = (): boolean => false;
+
+    expect(await insertPrompt(prompt, idle, true)).toEqual({ ok: true, strategy: "paste" });
+    expect(composerMatchesPrompt(prompt)).toBe(false);
+    expect(await clickSend(prompt, idle, idle, async () => true, true)).toEqual({ ok: true });
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects missing words and merged tokens even in protocol formatting mode", () => {
+    const editor = mountComposer("Resume the project.");
+    expect(composerMatchesPrompt("Resume the project. Verify the status.", true)).toBe(false);
+    editor.textContent = "Resume theproject.";
+    expect(composerMatchesPrompt("Resume the project.", true)).toBe(false);
+  });
+
   it("preserves a truly incomplete insertion and does not send it", async () => {
     vi.useFakeTimers();
     installPasteFixture();
