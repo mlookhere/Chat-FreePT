@@ -228,7 +228,14 @@ async function tryInsertionStrategies(
   protocolFormatting: boolean,
 ): Promise<InsertResult> {
   for (const [name, strategy] of STRATEGIES) {
-    const result = await attemptInsertion(el, text, name, strategy, isCancelled, protocolFormatting);
+    const result = await attemptInsertion(
+      el,
+      text,
+      name,
+      strategy,
+      isCancelled,
+      protocolFormatting,
+    );
     if (result) return result;
   }
   return { ok: false, error: "no insertion strategy stuck" };
@@ -333,15 +340,18 @@ function sendBlockReason(editor: Element, isStreaming: () => boolean): string | 
 function stagedSendBlockReason(
   button: HTMLButtonElement,
   editor: Element | null,
-  prompt: string,
+  matchesPrompt: () => boolean,
   isStreaming: () => boolean,
-  protocolFormatting: boolean,
 ): string | null {
   if (sendButtonReady() !== button) return "send button changed";
-  if (!editor || !composerMatchesPrompt(prompt, protocolFormatting)) {
+  if (!editor || !matchesPrompt()) {
     return "staged prompt changed; draft preserved";
   }
   return sendBlockReason(editor, isStreaming);
+}
+
+function sendConfirmed(editor: Element | null, isStreaming: () => boolean): true | null {
+  return isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null;
 }
 
 export interface SendResult {
@@ -360,6 +370,7 @@ export async function clickSend(
   authorizeSend: () => Promise<boolean> = async () => true,
   protocolFormatting = false,
 ): Promise<SendResult> {
+  const matchesPrompt = (): boolean => composerMatchesPrompt(prompt, protocolFormatting);
   for (let attempt = 0; attempt < 2; attempt++) {
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     const btn = await waitFor(sendButtonReady, 8000, 150, isCancelled);
@@ -369,25 +380,25 @@ export async function clickSend(
       return { ok: false, error: "send ownership unavailable" };
     }
     const editor = query("composer");
-    const blocked = stagedSendBlockReason(btn, editor, prompt, isStreaming, protocolFormatting);
+    const blocked = stagedSendBlockReason(btn, editor, matchesPrompt, isStreaming);
     if (blocked) return { ok: false, error: blocked };
 
     // Native activation runs ChatGPT's click handler and the form's default submit action.
     // requestSubmit() alone bypasses button click handlers.
     btn.click();
     const confirmed = await waitFor(
-      () => (isStreaming() || (query("composer") === editor && composerIsEmpty()) ? true : null),
+      () => sendConfirmed(editor, isStreaming),
       5000,
       150,
       isCancelled,
     );
     if (isCancelled()) return { ok: false, error: "send cancelled" };
     if (confirmed) return { ok: true };
-    if (query("composer") !== editor || !composerMatchesPrompt(prompt, protocolFormatting)) {
+    if (query("composer") !== editor || !matchesPrompt()) {
       return { ok: false, error: "send not confirmed; composer changed" };
     }
     log.warn("send click did not take; escaping popovers and retrying once");
-    const retryBlocked = stagedSendBlockReason(btn, editor, prompt, isStreaming, protocolFormatting);
+    const retryBlocked = stagedSendBlockReason(btn, editor, matchesPrompt, isStreaming);
     if (retryBlocked) return { ok: false, error: retryBlocked };
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     (query("composer") as HTMLElement | null)?.focus();
