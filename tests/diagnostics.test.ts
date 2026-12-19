@@ -141,6 +141,39 @@ describe("diagnostics sanitization", () => {
   });
 });
 
+describe("diagnostics observer isolation", () => {
+  it("does not record its own status DOM updates or enter a mutation feedback loop", async () => {
+    vi.useFakeTimers();
+    try {
+      const overlay = document.createElement("div");
+      overlay.id = "cfpt-overlay-root";
+      document.body.append(overlay);
+      const onStatus = vi.fn((status: { records: number }) => {
+        overlay.textContent = String(status.records);
+        overlay.setAttribute("data-count", String(status.records));
+      });
+      const recorder = new DiagnosticsRecorder({ getRunState: () => null, onStatus });
+      recorders.push(recorder);
+      recorder.start();
+      await vi.advanceTimersByTimeAsync(300);
+      const before = recorder.status.records;
+      overlay.textContent = "own mutation";
+      await vi.advanceTimersByTimeAsync(300);
+      expect(recorder.status.records).toBe(before);
+      document.getElementById("prompt-textarea")!.textContent = "native mutation";
+      await vi.advanceTimersByTimeAsync(300);
+      expect(recorder.status.records).toBeGreaterThan(before);
+      expect(onStatus.mock.calls.length).toBeLessThan(5);
+      recorder.stop();
+      expect(recorder.buildExport().records.filter((record) => record.type === "dom")).toHaveLength(
+        1,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("diagnostics event correlation", () => {
   it("validates page-bridge payloads and preserves monotonic recorder ordering", () => {
     const recorder = makeRecorder(stateWithSecrets());

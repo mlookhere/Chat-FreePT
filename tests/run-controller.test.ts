@@ -222,6 +222,52 @@ describe("RunController native project brief", () => {
   });
 });
 
+describe("RunController continuation recovery", () => {
+  it("requests fresh status instead of replaying an unmarked completed reply on Resume", async () => {
+    const controller = makeController({
+      ...streamingState(),
+      status: "paused",
+      nudges: 1,
+      lastProcessedAssistantKey: "previous",
+    });
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    mocks.lastAssistantMessage.mockReturnValue({
+      key: "finished",
+      text: "Completed work without a status marker.",
+      marker: null,
+    });
+
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(mocks.insertPrompt).toHaveBeenCalledTimes(1);
+    expect(mocks.insertPrompt.mock.calls[0]?.[0]).toContain("status block");
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(controller.state.replyBaselineAssistantKey).toBe("finished");
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+});
+
+describe("RunController initial prompt formatting", () => {
+  it.each([
+    ["build it", true],
+    ["build it\n  with indentation", { verbatim: "build it\n  with indentation" }],
+  ])("uses the same initial prompt verification for insertion and Send", async (idea, mode) => {
+    const controller = makeController();
+    controller.dispatch({
+      type: "USER_START",
+      idea: idea as string,
+      repoMode: "existing",
+      repoName: "owner/project",
+    });
+    await flushAsync();
+    expect(mocks.insertPrompt.mock.calls[0]?.[2]).toEqual(mode);
+    expect(mocks.clickSend.mock.calls[0]?.[4]).toEqual(mode);
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+});
+
 describe("RunController initial planning recovery", () => {
   const start = {
     type: "USER_START",

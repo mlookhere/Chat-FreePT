@@ -63,3 +63,8 @@ Acceptance: exact integrated source head and all production gates green, live br
 ## Operating notes
 
 One independently deliverable implementation = one Issue, one work branch from dev, one PR into dev. Historical already-merged slices are not reopened for duplicate code. Record decisions and evidence in the control Issue, not chat memory. Never treat a test artifact as a production release. Do not automatically submit third-party consent. If the same causal failure persists after three attempts, report the concrete blocker instead of repeating guesses.
+
+
+## Item 5 acceptance clarification — 2026-12-12
+
+Continue #186 / PR #192. The user requires activation in established ChatGPT conversations, not only empty chats. Detect existing discussion, preserve same-repository checkpoints and use a resume-specific initial prompt instead of a new master plan. Do not send while known native generation or tools are busy; reject conflicting repo checkpoints. Include tests for native Send, existing-conversation initiation, saved retry, and repo mismatch. Package v0.10.0 after full gates; live retest remains mandatory. Repository dropdown discovery via the authenticated MCP session is an outstanding improvement: investigate a supported, user-authorized approach with manual repository entry fallback; no credential scraping or consent bypass. Keep release #187 blocked until acceptance. Every candidate change increments patch/minor/major as appropriate, with synchronized metadata and no CI exceptions.

@@ -21,6 +21,7 @@ import {
   composerMatchesPrompt,
   insertPrompt,
   type NativeDraft,
+  type PromptFormatting,
 } from "./composer";
 import type { ControllerDiagnosticEvent } from "./diagnostics";
 import { isExtensionContextInvalidated } from "./extension-context";
@@ -254,7 +255,8 @@ export class RunController {
     }
     const lastUserText = event.lastUserText ?? lastUserMessageText();
     const resume = { ...event, ...(lastUserText ? { lastUserText } : {}) };
-    if (this.state.status !== "awaiting_user" || this.watcher.isStreaming()) return resume;
+    if (this.replyBusy()) return { ...resume, resumeMode: "wait" };
+    if (this.state.status !== "awaiting_user") return this.prepareIdleResume(resume);
     const role = lastMessageRole();
     const message = role === "assistant" ? lastAssistantMessage() : null;
     if (message && this.isFreshAssistant(message)) return resume;
@@ -262,6 +264,16 @@ export class RunController {
       return { ...resume, resumeMode: "continue" };
     }
     return { ...resume, resumeMode: "wait" };
+  }
+
+  private prepareIdleResume(resume: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
+    const message = lastMessageRole() === "assistant" ? lastAssistantMessage() : null;
+    if (!message || !this.state.repo) return resume;
+    const marker = message.marker ?? parseMarker(message.text);
+    if (!marker || !this.isFreshAssistant(message)) {
+      return { ...resume, resumeMode: "recover" };
+    }
+    return resume;
   }
 
   private savedPlanDraft(): NativeDraft | undefined {
@@ -583,7 +595,7 @@ export class RunController {
   }
 
   private restoreExistingCheckpoint(): void {
-    if (this.state.repo || this.state.idea || this.state.repoName || this.watcher.isStreaming()) {
+    if (this.state.repo || this.state.idea || this.replyBusy()) {
       return;
     }
     const checkpoint = completedCheckpoint(this.state.conversationId);
@@ -847,6 +859,7 @@ export class RunController {
           idea: this.state.idea,
           repo,
           templateRepo: this.settings.templateRepo,
+          ...(this.state.resumeExisting ? { resumeExisting: true } : {}),
         });
       case "develop":
         return buildDevelopPrompt(this.settings, repo);
@@ -896,7 +909,16 @@ export class RunController {
     if (this.insertionCancelled(epoch)) return;
 
     const cancelled = (): boolean => this.insertionCancelled(epoch);
-    const inserted = await insertPrompt(prompt, cancelled);
+    const inserted = await insertPrompt(prompt, cancelled, promptFormatting(kind, this.state.idea));
+    this.onDiagnosticEvent({
+      kind: "composer-insert",
+      detail: {
+        ok: inserted.ok,
+        strategy: inserted.strategy,
+        error: inserted.error,
+        ...inserted.verification,
+      },
+    });
     if (cancelled()) return;
     if (!inserted.ok) {
       this.dispatch({ type: "INSERT_FAIL", detail: inserted.error ?? "unknown" });
@@ -949,7 +971,12 @@ export class RunController {
 
     for (let retry = 0; retry <= COMPOSER_BUSY_RETRIES; retry += 1) {
       if (this.insertionCancelled(epoch)) return false;
-      if (composerIsEmpty() || composerMatchesPrompt(prompt)) return true;
+      if (
+        composerIsEmpty() ||
+        composerMatchesPrompt(prompt, promptFormatting(kind, this.state.idea))
+      ) {
+        return true;
+      }
       if (retry === COMPOSER_BUSY_RETRIES) {
         this.dispatch({ type: "INSERT_FAIL", detail: "the composer has your draft in it" });
         return false;
@@ -996,6 +1023,15 @@ export class RunController {
     if (!(await this.readyToSubmit(kind, epoch))) return;
     if (this.detectMaxLength()) return;
     if (this.replyBusy()) {
+      this.onDiagnosticEvent({
+        kind: "composer-send-blocked",
+        detail: {
+          networkActive: this.networkActive,
+          streaming: this.watcher.isStreaming(),
+          toolVisible: toolCallIndicatorVisible(),
+          permission: Boolean(queryGuideTarget("githubPermissionPrompt")),
+        },
+      });
       this.dispatch({ type: "USER_PAUSE" });
       return;
     }
@@ -1008,7 +1044,12 @@ export class RunController {
       () => this.watcher.isStreaming(),
       cancelled,
       this.authorizeSend,
+      promptFormatting(kind, this.state.idea),
     );
+    this.onDiagnosticEvent({
+      kind: "composer-send",
+      detail: { ok: sent.ok, error: sent.error },
+    });
     if (obsolete()) return;
     if (cancelled()) {
       if (sent.ok && this.state.pendingQueuedUserText) this.dispatch({ type: "SEND_OK" });
@@ -1053,6 +1094,14 @@ export class RunController {
     if (debug) log.debug(message, error);
     else log.warn(message, error);
   }
+}
+
+function promptFormatting(kind: PromptKind, idea: string): PromptFormatting {
+  if (kind === "plan") {
+    const brief = idea.trim();
+    return /[\r\n\t]|\s{2,}/.test(brief) ? { verbatim: brief } : true;
+  }
+  return kind === "continue" || kind === "contract_refresh" || kind === "nudge";
 }
 
 function sleep(ms: number): Promise<void> {
