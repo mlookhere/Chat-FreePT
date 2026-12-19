@@ -5,13 +5,8 @@ import { dirname, join } from "node:path";
 import * as prettier from "prettier";
 
 const paths = [
-  "src/common/state-machine.ts",
-  "src/content/ui/panel.ts",
-  "tests/panel.test.ts",
-  "scripts/verify-package.mjs",
   "src/content/composer.ts",
-  "tests/composer.test.ts",
-  "tests/checkpoint-recovery.test.ts"
+  "src/content/run-controller.ts"
 ];
 if (prettier.version !== "3.9.6") throw new Error("Unexpected formatter version");
 const root = "artifacts/ci/formatter";
