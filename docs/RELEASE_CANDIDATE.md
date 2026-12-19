@@ -6,8 +6,11 @@ Refs #186. This is a candidate, not a production release.
 
 Integration baseline: `7d16862aa829e4b2c1d82a67ab177e4f5b36e054`.
 Production rollback reference: `main@2c05b83aa6dc4854ba81b146e4a1075364a209d6` (0.3.0).
-The current candidate is 0.10.6. The latest live report confirms existing
-conversation sends work but initial project start fails at insertion verification.
+The current candidate is 0.10.7, a packaging-only revision of 0.10.6. The owner
+confirmed initial automatic submission and at least three consecutive autonomous
+continuations passed on 0.10.6 (see #186). No conversation runtime changes are
+included in 0.10.7. Before that repair, initial project start failed at insertion
+verification.
 Initial planning now uses the same full-token comparison as continuation, with
 exact preservation of whitespace-sensitive briefs. Incomplete insertion diagnostics
 include expected/actual lengths and a whitespace comparison without raw text.
@@ -67,6 +70,13 @@ ZIP with `Get-FileHash .\chat-freept.zip -Algorithm SHA256`; record the result,
 PR head, workflow run and artifact ID together in #186. For local source builds,
 use `npm ci`, `npm run build`, then `npm run package` from the checked-out source.
 The package verifier checks the expected ten files and manifest version.
+Packaging requires a Git checkout and Python 3.10+ (CI_PYTHON, PYTHON_BIN, or
+python on PATH). The standard-library ZIP writer uses sorted stored entries,
+fixed timestamps and file modes, checks repeat output with reversed input order,
+and verifies the archive CRC. Identical dist bytes produce identical ZIP bytes;
+this does not guarantee identical compiler output across toolchain versions.
+The inner ZIP SHA-256, actual checkout commit, version, size and file list are
+recorded in artifacts/ci/package.json (the existing CI report artifact).
 
 Pause automation and preserve existing drafts/queue before updating. Prefer a
 separate Chrome profile for acceptance; never run two enabled copies on the same
@@ -77,8 +87,10 @@ Do not remove the original extension or clear its storage during testing.
 
 ## Live acceptance matrix
 
-All rows below are pending until observed against the exact candidate artifact.
-Record Chrome version, artifact checksum, pass/fail, and redacted evidence in #186.
+Owner-reported v0.10.6 results: initial automatic submission and three consecutive
+autonomous continuations passed. Retest the packaging-only candidate and record
+Chrome version, artifact checksum, pass/fail, and redacted evidence in #186.
+Other scenarios remain pending.
 
 | Scenario | Expected result |
 | --- | --- |
