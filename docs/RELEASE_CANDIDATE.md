@@ -6,7 +6,9 @@ Refs #186. This is a candidate, not a production release.
 
 Integration baseline: `7d16862aa829e4b2c1d82a67ab177e4f5b36e054`.
 Production rollback reference: `main@2c05b83aa6dc4854ba81b146e4a1075364a209d6` (0.3.0).
-The current candidate is 0.10.9, with behavior-preserving Resume helper extraction
+The current candidate is 0.10.10, with exact pinned formatter corrections and
+npm-resolved development dependency updates (parse5 8.1.1, entities 9.0.0,
+semver 7.8.6). Version 0.10.9 used behavior-preserving Resume helper extraction
 for the existing complexity gate. Version 0.10.8 addressed the owner-reported rollover seed text staged
 but rejected as a draft, and Resume failing to attach after a manual native send.
 Rollover uses the same full-token whitespace comparison throughout staging,

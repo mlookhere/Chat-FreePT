@@ -289,9 +289,7 @@ export class RunController {
   private shouldAttachNativeReply(lastUserText: string | null): boolean {
     if (this.replyBusy()) return true;
     return (
-      lastMessageRole() === "user" &&
-      Boolean(lastUserText) &&
-      !this.canResumeNativeInterruption()
+      lastMessageRole() === "user" && Boolean(lastUserText) && !this.canResumeNativeInterruption()
     );
   }
 
@@ -1141,7 +1139,9 @@ function promptFormatting(kind: PromptKind, idea: string): PromptFormatting {
     const brief = idea.trim();
     return /[\r\n\t]|\s{2,}/.test(brief) ? { verbatim: brief } : true;
   }
-  return kind === "continue" || kind === "contract_refresh" || kind === "nudge" || kind === "handoff";
+  return (
+    kind === "continue" || kind === "contract_refresh" || kind === "nudge" || kind === "handoff"
+  );
 }
 
 function sleep(ms: number): Promise<void> {

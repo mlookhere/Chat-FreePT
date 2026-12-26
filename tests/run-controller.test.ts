@@ -376,7 +376,9 @@ describe("RunController rollover submission recovery", () => {
     const controller = handoffController();
     const prompt = buildHandoffPrompt(controller.state);
     mocks.composerIsEmpty.mockReturnValue(false);
-    mocks.composerMatchesPrompt.mockImplementation((text, mode) => text === prompt && mode === true);
+    mocks.composerMatchesPrompt.mockImplementation(
+      (text, mode) => text === prompt && mode === true,
+    );
     controller.dispatch({ type: "HANDOFF_READY" });
     await flushAsync();
     expect(mocks.insertPrompt.mock.calls[0]?.[0]).toBe(prompt);
