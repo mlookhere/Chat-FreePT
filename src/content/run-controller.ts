@@ -220,11 +220,7 @@ export class RunController {
     const { state, effects } = reduce(this.state, effectiveEvent, this.settings);
     if (state === this.state) return;
     this.state = state;
-    if (effectiveEvent.type === "USER_RESUME" && effectiveEvent.resumeMode === "attach") {
-      this.networkCompletedCurrentTurn = false;
-      this.clearNetworkSettleTimer();
-      if (lastMessageRole() === "user") this.watcher.expectReply();
-    }
+    this.armAttachedReply(effectiveEvent);
     if (event.type === "USER_PAUSE") this.clearReloadRecoveryTimer();
     if (state.status === "inserting" && previous.status !== "inserting") {
       this.submissionEpoch += 1;
@@ -252,21 +248,17 @@ export class RunController {
     return persisted;
   }
 
+  private armAttachedReply(event: MachineEvent): void {
+    if (event.type !== "USER_RESUME" || event.resumeMode !== "attach") return;
+    this.networkCompletedCurrentTurn = false;
+    this.clearNetworkSettleTimer();
+    if (lastMessageRole() === "user") this.watcher.expectReply();
+  }
+
   private prepareResume(event: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
     const lastUserText = event.lastUserText ?? lastUserMessageText();
     const resume = { ...event, ...(lastUserText ? { lastUserText } : {}) };
-    if (this.shouldAttachNativeReply(lastUserText)) {
-      const message = lastAssistantMessage();
-      const baseline =
-        message && (lastMessageRole() === "user" || !this.isFreshAssistant(message))
-          ? message.key
-          : undefined;
-      return {
-        ...resume,
-        resumeMode: "attach",
-        ...(baseline ? { baselineAssistantKey: baseline } : {}),
-      };
-    }
+    if (this.shouldAttachNativeReply(lastUserText)) return this.prepareAttachedResume(resume);
     if (this.state.initialPlanPending) return resume;
     if (this.canRetryHandoff()) return { ...resume, resumeMode: "handoff" };
     if (this.state.status !== "awaiting_user") return this.prepareIdleResume(resume);
@@ -277,6 +269,21 @@ export class RunController {
       return { ...resume, resumeMode: "continue" };
     }
     return { ...resume, resumeMode: "wait" };
+  }
+
+  private prepareAttachedResume(
+    resume: Extract<MachineEvent, { type: "USER_RESUME" }>,
+  ): MachineEvent {
+    const message = lastAssistantMessage();
+    const baseline =
+      message && (lastMessageRole() === "user" || !this.isFreshAssistant(message))
+        ? message.key
+        : undefined;
+    return {
+      ...resume,
+      resumeMode: "attach",
+      ...(baseline ? { baselineAssistantKey: baseline } : {}),
+    };
   }
 
   private shouldAttachNativeReply(lastUserText: string | null): boolean {
