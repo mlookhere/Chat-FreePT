@@ -220,6 +220,7 @@ export class RunController {
     const { state, effects } = reduce(this.state, effectiveEvent, this.settings);
     if (state === this.state) return;
     this.state = state;
+    this.armAttachedReply(effectiveEvent);
     if (event.type === "USER_PAUSE") this.clearReloadRecoveryTimer();
     if (state.status === "inserting" && previous.status !== "inserting") {
       this.submissionEpoch += 1;
@@ -247,15 +248,19 @@ export class RunController {
     return persisted;
   }
 
+  private armAttachedReply(event: MachineEvent): void {
+    if (event.type !== "USER_RESUME" || event.resumeMode !== "attach") return;
+    this.networkCompletedCurrentTurn = false;
+    this.clearNetworkSettleTimer();
+    if (lastMessageRole() === "user") this.watcher.expectReply();
+  }
+
   private prepareResume(event: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
-    if (this.state.initialPlanPending) {
-      return this.watcher.isStreaming() || toolCallIndicatorVisible()
-        ? { ...event, resumeMode: "wait" }
-        : event;
-    }
     const lastUserText = event.lastUserText ?? lastUserMessageText();
     const resume = { ...event, ...(lastUserText ? { lastUserText } : {}) };
-    if (this.replyBusy()) return { ...resume, resumeMode: "wait" };
+    if (this.shouldAttachNativeReply(lastUserText)) return this.prepareAttachedResume(resume);
+    if (this.state.initialPlanPending) return resume;
+    if (this.canRetryHandoff()) return { ...resume, resumeMode: "handoff" };
     if (this.state.status !== "awaiting_user") return this.prepareIdleResume(resume);
     const role = lastMessageRole();
     const message = role === "assistant" ? lastAssistantMessage() : null;
@@ -264,6 +269,41 @@ export class RunController {
       return { ...resume, resumeMode: "continue" };
     }
     return { ...resume, resumeMode: "wait" };
+  }
+
+  private prepareAttachedResume(
+    resume: Extract<MachineEvent, { type: "USER_RESUME" }>,
+  ): MachineEvent {
+    const message = lastAssistantMessage();
+    const baseline =
+      message && (lastMessageRole() === "user" || !this.isFreshAssistant(message))
+        ? message.key
+        : undefined;
+    return {
+      ...resume,
+      resumeMode: "attach",
+      ...(baseline ? { baselineAssistantKey: baseline } : {}),
+    };
+  }
+
+  private shouldAttachNativeReply(lastUserText: string | null): boolean {
+    if (this.replyBusy()) return true;
+    return (
+      lastMessageRole() === "user" &&
+      Boolean(lastUserText) &&
+      !this.canResumeNativeInterruption()
+    );
+  }
+
+  private canRetryHandoff(): boolean {
+    const state = this.state;
+    return Boolean(
+      state.handoffPending ||
+      (state.handoffReceipt &&
+        state.lastLifecycleSignal === "conversation-handoff-started" &&
+        state.errorCode === "composer-insert-failed" &&
+        !lastMessageRole()),
+    );
   }
 
   private prepareIdleResume(resume: Extract<MachineEvent, { type: "USER_RESUME" }>): MachineEvent {
@@ -972,7 +1012,8 @@ export class RunController {
     for (let retry = 0; retry <= COMPOSER_BUSY_RETRIES; retry += 1) {
       if (this.insertionCancelled(epoch)) return false;
       if (
-        composerIsEmpty() || composerMatchesPrompt(prompt, promptFormatting(kind, this.state.idea))
+        composerIsEmpty() ||
+        composerMatchesPrompt(prompt, promptFormatting(kind, this.state.idea))
       ) {
         return true;
       }
@@ -1100,7 +1141,7 @@ function promptFormatting(kind: PromptKind, idea: string): PromptFormatting {
     const brief = idea.trim();
     return /[\r\n\t]|\s{2,}/.test(brief) ? { verbatim: brief } : true;
   }
-  return kind === "continue" || kind === "contract_refresh" || kind === "nudge";
+  return kind === "continue" || kind === "contract_refresh" || kind === "nudge" || kind === "handoff";
 }
 
 function sleep(ms: number): Promise<void> {
