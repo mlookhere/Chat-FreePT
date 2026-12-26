@@ -20,7 +20,12 @@ export type MachineEvent =
   | { type: "USER_UPDATE_DRAFT"; idea: string; repoName: string }
   | { type: "USER_START_DEVELOPMENT" }
   | { type: "USER_PAUSE" }
-  | { type: "USER_RESUME"; lastUserText?: string; resumeMode?: "continue" | "wait" | "recover" }
+  | {
+      type: "USER_RESUME";
+      lastUserText?: string;
+      resumeMode?: "continue" | "wait" | "recover" | "attach" | "handoff";
+      baselineAssistantKey?: string;
+    }
   | { type: "USER_STOP" }
   | { type: "USER_NEW_PROJECT" }
   | { type: "USER_REPLY"; text: string }
@@ -479,6 +484,11 @@ function resumeRun(
   const state = ctx.state;
   if (!canResumeRun(state)) return false;
   if (resumeDeferredReply(ctx)) return true;
+  if (event.resumeMode === "attach") return attachNativeReply(ctx, event);
+  if (event.resumeMode === "handoff") {
+    state.handoffPending = true;
+    return startConversationHandoff(ctx);
+  }
   if (state.initialPlanPending) return resumeInitialPlan(ctx, event.resumeMode);
   if (event.resumeMode === "wait" && state.status === "awaiting_user") {
     state.pauseReason = "No new reply detected. Send your answer in chat, then resume.";
@@ -500,6 +510,23 @@ function resumeRun(
     ctx.effects.push({ do: "insertAndSend", kind: "nudge" }, { do: "badge", text: "RUN" });
     return true;
   }
+  return reconcileResumedRun(ctx);
+}
+
+function attachNativeReply(
+  ctx: ReduceContext,
+  event: Extract<UserEvent, { type: "USER_RESUME" }>,
+): boolean {
+  const state = ctx.state;
+  const text = event.lastUserText?.trim();
+  if (text) state.lastUserText = text;
+  if (event.baselineAssistantKey) state.replyBaselineAssistantKey = event.baselineAssistantKey;
+  if (state.phase === "testing") state.phase = "developing";
+  delete state.initialPlanPending;
+  delete state.pauseReason;
+  delete state.errorCode;
+  if (state.handoffPending) state.handoffPending = false;
+  state.lastLifecycleSignal = "generation-start";
   return reconcileResumedRun(ctx);
 }
 

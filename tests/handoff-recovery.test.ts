@@ -52,6 +52,26 @@ describe("preallocated handoff evidence", () => {
     });
   });
 
+  it("accepts reflowed full handoff text but rejects missing tokens", () => {
+    const prompt = buildHandoffPrompt(pending).replace(/\s+/g, " ").trim();
+    expect(observedHandoff(pending, binding, prompt)?.status).toBe("streaming");
+    expect(observedHandoff(pending, binding, prompt.replace("Handoff reference:", ""))).toBeNull();
+  });
+
+  it("recovers a manually submitted seed after an insertion error", () => {
+    const failed = {
+      ...pending,
+      status: "error" as const,
+      handoffPending: false,
+      errorCode: "composer-insert-failed" as const,
+      pauseReason: "insertion failed",
+    };
+    const recovered = observedHandoff(failed, binding, buildHandoffPrompt(failed));
+    expect(recovered?.status).toBe("streaming");
+    expect(recovered?.errorCode).toBeUndefined();
+    expect(recovered?.pauseReason).toBeUndefined();
+  });
+
   it("rejects missing evidence, foreign repository and another receipt", () => {
     const prompt = buildHandoffPrompt(pending).trim();
     expect(observedHandoff(pending, binding, undefined)).toBeNull();

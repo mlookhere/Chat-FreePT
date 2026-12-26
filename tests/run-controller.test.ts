@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildHandoffPrompt } from "../src/common/prompts";
+import { prepareConversationHandoff } from "../src/common/state-machine";
 import {
   buildUserReply,
   flushAsync,
@@ -357,13 +359,76 @@ describe("RunController initial planning recovery", () => {
     expect(controller.state.status).toBe("paused");
     expect(mocks.clickSend).not.toHaveBeenCalled();
 
-    watcher().streaming = true;
-    controller.dispatch({ type: "USER_RESUME" });
-    expect(controller.state.status).toBe("paused");
-    watcher().streaming = false;
     controller.dispatch({ type: "USER_RESUME" });
     await flushAsync();
     expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+});
+
+describe("RunController rollover submission recovery", () => {
+  function handoffController(): Controller {
+    const source = { ...streamingState(), phase: "developing" as const };
+    return makeController(prepareConversationHandoff(source, "pending:receipt", 2));
+  }
+
+  it("sends a staged rollover seed once with native whitespace reflow", async () => {
+    const controller = handoffController();
+    const prompt = buildHandoffPrompt(controller.state);
+    mocks.composerIsEmpty.mockReturnValue(false);
+    mocks.composerMatchesPrompt.mockImplementation((text, mode) => text === prompt && mode === true);
+    controller.dispatch({ type: "HANDOFF_READY" });
+    await flushAsync();
+    expect(mocks.insertPrompt.mock.calls[0]?.[0]).toBe(prompt);
+    expect(mocks.insertPrompt.mock.calls[0]?.[2]).toBe(true);
+    expect(mocks.clickSend.mock.calls[0]?.[4]).toBe(true);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+
+  it("retries the same rollover seed after a confirmed pre-send failure", async () => {
+    const controller = handoffController();
+    mocks.insertPrompt.mockResolvedValueOnce({ ok: false, error: "incomplete insertion" });
+    controller.dispatch({ type: "HANDOFF_READY" });
+    await flushAsync();
+    expect(controller.state.status).toBe("error");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(mocks.insertPrompt.mock.calls[1]?.[0]).toBe(mocks.insertPrompt.mock.calls[0]?.[0]);
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    expect(controller.state.status).toBe("streaming");
+    controller.dispose();
+  });
+
+  it("does not retry a rollover after uncertain Send delivery", async () => {
+    const controller = handoffController();
+    mocks.clickSend.mockResolvedValueOnce({ ok: false, error: "confirmation timeout" });
+    controller.dispatch({ type: "HANDOFF_READY" });
+    await flushAsync();
+    expect(controller.state.status).toBe("error");
+
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(mocks.clickSend).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("attaches to a running native reply instead of retrying the initial plan", async () => {
+    const controller = makeController({
+      ...streamingState(),
+      status: "paused",
+      initialPlanPending: true,
+    });
+    watcher().streaming = true;
+    controller.dispatch({ type: "USER_RESUME" });
+    await flushAsync();
+    expect(controller.state.status).toBe("streaming");
+    expect(controller.state.initialPlanPending).toBeUndefined();
+    expect(mocks.insertPrompt).not.toHaveBeenCalled();
+    expect(mocks.clickSend).not.toHaveBeenCalled();
     controller.dispose();
   });
 });

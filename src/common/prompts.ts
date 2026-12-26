@@ -2,6 +2,15 @@ import type { RunState, Settings } from "./types";
 
 const FENCE = "```";
 
+/** Normalize native editor reflow without accepting missing or merged tokens. */
+export function canonicalPrompt(text: string, protocolFormatting: boolean): string {
+  const canonical = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u00a0/g, " ")
+    .trim();
+  return protocolFormatting ? canonical.replace(/\s+/g, " ") : canonical;
+}
+
 /** `{{KEY}}` substitution; throws on unresolved placeholders so tests catch template drift. */
 export function renderTemplate(template: string, vars: Record<string, string>): string {
   const out = template.replace(/\{\{([A-Z_]+)\}\}/g, (whole, key: string) => {

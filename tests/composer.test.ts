@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildPlanPrompt } from "../src/common/prompts";
+import { buildHandoffPrompt, buildPlanPrompt } from "../src/common/prompts";
+import { newRunState, prepareConversationHandoff } from "../src/common/state-machine";
 import {
   clickSend,
   composerIsEmpty,
@@ -158,6 +159,16 @@ describe("native multiline insertion", () => {
     [
       "initial planning",
       buildPlanPrompt({ idea: "build it", repo: "owner/project", templateRepo: "owner/template" }),
+    ],
+    [
+      "rollover",
+      buildHandoffPrompt(
+        prepareConversationHandoff(
+          { ...newRunState("source", 1), repo: "owner/project", phase: "developing" },
+          "pending:receipt",
+          2,
+        ),
+      ),
     ],
   ])("accepts native whitespace reflow for %s and activates Send once", async (_kind, prompt) => {
     installPasteFixture();

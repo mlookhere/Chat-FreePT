@@ -1,4 +1,4 @@
-import { buildHandoffPrompt } from "../common/prompts";
+import { buildHandoffPrompt, canonicalPrompt } from "../common/prompts";
 import { isAutomaticRolloverSource, prepareConversationHandoff } from "../common/state-machine";
 import {
   acquireTabLock,
@@ -30,15 +30,23 @@ export function observedHandoff(
   if (state.conversationId !== binding.pendingId || state.repo !== binding.repo) return null;
   if (state.handoffReceipt !== binding.pendingId) return null;
   if (state.phase !== "planning" && state.phase !== "developing") return null;
-  if (!userText || userText !== buildHandoffPrompt(state).trim()) return null;
-  if (!["paused", "inserting", "sending", "streaming"].includes(state.status)) return null;
+  if (
+    !userText ||
+    canonicalPrompt(userText, true) !== canonicalPrompt(buildHandoffPrompt(state), true)
+  ) {
+    return null;
+  }
+  if (!["paused", "inserting", "sending", "streaming", "error"].includes(state.status)) return null;
   if (state.status === "paused" && !state.handoffPending) return state;
-  return {
+  const recovered: RunState = {
     ...state,
     handoffPending: false,
     status: "streaming",
     lastLifecycleSignal: "generation-start",
   };
+  delete recovered.pauseReason;
+  delete recovered.errorCode;
+  return recovered;
 }
 
 const HYDRATION_ATTEMPTS = 20;

@@ -6,7 +6,13 @@ Refs #186. This is a candidate, not a production release.
 
 Integration baseline: `7d16862aa829e4b2c1d82a67ab177e4f5b36e054`.
 Production rollback reference: `main@2c05b83aa6dc4854ba81b146e4a1075364a209d6` (0.3.0).
-The current candidate is 0.10.7, a packaging-only revision of 0.10.6. The owner
+The current candidate is 0.10.8. The owner reported rollover seed text staged
+but rejected as a draft, and Resume failing to attach after a manual native send.
+Rollover uses the same full-token whitespace comparison throughout staging,
+submission and receipt-based adoption; explicit Resume attaches to a native
+reply rather than resending. Confirmed pre-send rollover failures retry the
+same seed; uncertain Send delivery is not replayed.
+Version 0.10.7 was a packaging-only revision of 0.10.6. The owner
 confirmed initial automatic submission and at least three consecutive autonomous
 continuations passed on 0.10.6 (see #186). No conversation runtime changes are
 included in 0.10.7. Before that repair, initial project start failed at insertion

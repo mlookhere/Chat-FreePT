@@ -1,4 +1,5 @@
 import { log } from "../common/log";
+import { canonicalPrompt } from "../common/prompts";
 import { composerHasProtectedContent, query, require_ } from "./selectors";
 
 export interface InsertResult {
@@ -57,14 +58,6 @@ function readComposer(el: HTMLElement): string {
     return nodes.map(readBlock).join("\n");
   }
   return el.innerText ?? el.textContent ?? "";
-}
-
-function canonicalPrompt(text: string, protocolFormatting: boolean): string {
-  const canonical = text
-    .replace(/\r\n?/g, "\n")
-    .replace(/\u00a0/g, " ")
-    .trim();
-  return protocolFormatting ? canonical.replace(/\s+/g, " ") : canonical;
 }
 
 /** Match a unique protected span at its original position in the reflowed protocol. */

@@ -1185,6 +1185,27 @@ describe("manual checkpoint resume", () => {
     controller.dispose();
   });
 
+  it.each([false, true])("attaches after a native user send (Stop visible: %s)", async (busy) => {
+    const controller = waitingController();
+    mocks.lastMessageRole.mockReturnValue("user");
+    mocks.lastUserMessageText.mockReturnValue("Here is the requested answer");
+    watcher().streaming = busy;
+    controller.dispatch({ type: "USER_RESUME" });
+    expect(controller.state.status).toBe("streaming");
+    expect(controller.state.lastUserText).toBe("Here is the requested answer");
+    expect(controller.state.replyBaselineAssistantKey).toBe("old");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    watcher().streaming = false;
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    mocks.lastAssistantMessage.mockReturnValue({ key: "new", text: "CHATFREEPT_STATUS: Continue" });
+    controller.reconcile();
+    await flushAsync();
+    expect(controller.state.status).toBe("cooldown");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it("stays waiting when no visible reply can be established", () => {
     const controller = waitingController();
     mocks.lastMessageRole.mockReturnValue(null);
