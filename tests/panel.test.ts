@@ -648,7 +648,8 @@ describe("conversation repository setup", () => {
     panel.toggle(true);
     const transcript = document.createElement("section");
     transcript.setAttribute("data-chatgpt-conversation-selection-target", "conversation-1");
-    transcript.innerHTML = '<div data-message-author-role="assistant"><pre><code></code></pre></div>';
+    transcript.innerHTML =
+      '<div data-message-author-role="assistant"><pre><code></code></pre></div>';
     transcript.querySelector("code")!.textContent = [
       "CHATFREEPT_STATUS: Testing",
       "V: 1",
@@ -669,7 +670,6 @@ describe("conversation repository setup", () => {
       }),
     );
   });
-
 
   it("normalizes a repository URL and starts planning against that exact repo", () => {
     onboardingDone();

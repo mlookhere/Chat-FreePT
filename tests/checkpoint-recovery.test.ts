@@ -67,7 +67,7 @@ describe("repository discovery", () => {
     const root = document.querySelector("[data-rail-chat-transcript]")!;
     root.insertAdjacentHTML(
       "beforeend",
-      '<div data-chatgpt-assistant-response><pre><code>ordinary code</code></pre></div>',
+      "<div data-chatgpt-assistant-response><pre><code>ordinary code</code></pre></div>",
     );
     const bubble = document.createElement("div");
     bubble.setAttribute("data-user-message-bubble", "");
