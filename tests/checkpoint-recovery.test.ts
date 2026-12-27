@@ -4,6 +4,7 @@ import {
   lastAssistantMessage,
   lastBoundUserMessage,
   lastMessageRole,
+  latestRepository,
 } from "../src/content/transcript";
 import { newRunState, reduce } from "../src/common/state-machine";
 import { DEFAULT_SETTINGS } from "../src/common/types";
@@ -45,6 +46,55 @@ describe("native user turn identity", () => {
     expect(lastBoundUserMessage("c2")).toBeNull();
     document.querySelector("[data-turn-key]")?.removeAttribute("data-turn-key");
     expect(lastBoundUserMessage("c1")).toBeNull();
+  });
+});
+
+describe("repository discovery", () => {
+  it("reads a Testing block rendered as ordinary pre/code", () => {
+    fixture();
+    const source = document.querySelector("[data-code-block-source]")!;
+    source.outerHTML = '<pre><code class="language-chatfreept"></code></pre>';
+    document.querySelector("code")!.textContent = markerText
+      .replace("Continue", "Testing")
+      .replace("Developing", "Testing")
+      .replace("owner/project", "mlookhere/Chat-FreePT");
+    expect(latestRepository("c1")).toBe("mlookhere/Chat-FreePT");
+    expect(completedCheckpoint("c1")?.marker?.repo).toBe("mlookhere/Chat-FreePT");
+  });
+
+  it("uses the latest assistant protocol block, not later ordinary code or user text", () => {
+    fixture();
+    const root = document.querySelector("[data-rail-chat-transcript]")!;
+    root.insertAdjacentHTML(
+      "beforeend",
+      '<div data-chatgpt-assistant-response><pre><code>ordinary code</code></pre></div>',
+    );
+    const bubble = document.createElement("div");
+    bubble.setAttribute("data-user-message-bubble", "");
+    bubble.textContent = markerText.replace("owner/project", "owner/wrong");
+    root.append(bubble);
+    expect(latestRepository("c1")).toBe("owner/project");
+    expect(completedCheckpoint("c1")).toBeNull();
+  });
+
+  it("rejects foreign or unfinished transcript evidence", () => {
+    fixture();
+    expect(latestRepository("c2")).toBeNull();
+    document
+      .querySelector("[data-talvt-turn-state]")!
+      .setAttribute("data-talvt-turn-state", "streaming");
+    expect(latestRepository("c1")).toBeNull();
+  });
+
+  it("does not fall back to an older repository when the newest marker is invalid", () => {
+    fixture();
+    const reply = document.createElement("div");
+    reply.setAttribute("data-chatgpt-assistant-response", "");
+    const code = document.createElement("pre");
+    code.textContent = markerText.replace("owner/project", "not a repo");
+    reply.append(code);
+    document.querySelector("[data-rail-chat-transcript]")!.append(reply);
+    expect(latestRepository("c1")).toBeNull();
   });
 });
 

@@ -34,6 +34,7 @@ import {
   lastBoundUserMessage,
   lastMessageRole,
   lastUserMessageText,
+  latestRepository,
   toolCallIndicatorVisible,
   type AssistantMessage,
 } from "./transcript";
@@ -633,16 +634,20 @@ export class RunController {
   }
 
   private restoreExistingCheckpoint(): void {
-    if (this.state.repo || this.state.idea || this.replyBusy()) {
-      return;
-    }
+    if (this.state.repo || this.replyBusy()) return;
     const checkpoint = completedCheckpoint(this.state.conversationId);
-    if (!checkpoint?.marker) return;
-    this.dispatch({
-      type: "RESTORE_CHECKPOINT",
-      marker: checkpoint.marker,
-      assistantKey: checkpoint.key,
-    });
+    if (checkpoint?.marker && !this.state.idea) {
+      this.dispatch({
+        type: "RESTORE_CHECKPOINT",
+        marker: checkpoint.marker,
+        assistantKey: checkpoint.key,
+      });
+    }
+    if (this.state.repo || this.state.repoName) return;
+    const repoName = latestRepository(this.state.conversationId);
+    if (repoName) {
+      this.dispatch({ type: "USER_UPDATE_DRAFT", idea: this.state.idea, repoName });
+    }
   }
 
   private pauseForGitHubPermission(): boolean {

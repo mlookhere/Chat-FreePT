@@ -1,6 +1,8 @@
 import { parseMarker } from "../common/marker";
 import type { Marker } from "../common/types";
-import { query, queryLast } from "./selectors";
+import { normalizeRepositoryInput } from "../common/repository";
+import { conversationIdFromUrl } from "./navigation";
+import { query, queryAll, queryLast } from "./selectors";
 
 export interface AssistantMessage {
   el: HTMLElement;
@@ -23,10 +25,14 @@ export function lastAssistantMessage(): AssistantMessage | null {
 }
 
 function nativeStatusMarker(el: HTMLElement): Marker | null {
-  const code = Array.from(el.querySelectorAll("[data-code-block-source] code")).at(-1);
-  const text = code?.textContent?.trim() ?? "";
-  if (!/^CHATFREEPT_STATUS\s*:/i.test(text)) return null;
-  return parseMarker(text);
+  const blocks = el.querySelectorAll<HTMLElement>(
+    '[data-code-block-source] code, pre code, code.language-chatfreept, code[data-language="chatfreept"], [data-code-block-source]:not(:has(code)), pre:not(:has(code))',
+  );
+  for (const block of Array.from(blocks).reverse()) {
+    const text = (block.innerText ?? block.textContent ?? "").trim();
+    if (/^CHATFREEPT_STATUS\s*:/i.test(text)) return parseMarker(text);
+  }
+  return null;
 }
 
 /** Recover only a completed assistant checkpoint from the currently bound transcript. */
@@ -39,6 +45,38 @@ export function completedCheckpoint(conversationId: string): AssistantMessage | 
     return null;
   }
   return message.el.closest('[data-talvt-turn-state="complete"]') ? message : null;
+}
+
+/**
+ * Discover a repository for an unbound project form, not an automation checkpoint.
+ * A later ordinary turn does not erase the most recent protocol block.
+ */
+export function latestRepository(conversationId: string): string | null {
+  if (query("stopButton") || toolCallIndicatorVisible()) return null;
+  for (const el of queryAll("assistantMessage").reverse()) {
+    if (!(el instanceof HTMLElement)) continue;
+    const marker = nativeStatusMarker(el);
+    if (!marker) continue;
+    if (!repositorySourceMatches(el, conversationId)) return null;
+    if (marker.version !== 1 || !marker.phase || !marker.note) return null;
+    return normalizeRepositoryInput(marker.repo ?? "");
+  }
+  return null;
+}
+
+function repositorySourceMatches(el: HTMLElement, conversationId: string): boolean {
+  const state = el.closest("[data-talvt-turn-state]")?.getAttribute("data-talvt-turn-state");
+  if (state && state !== "complete") return false;
+  const transcript = el.closest("[data-chatgpt-conversation-selection-target]");
+  if (transcript) {
+    return transcript.getAttribute("data-chatgpt-conversation-selection-target") === conversationId;
+  }
+  // Older layouts lack the transcript ID. Only prefill on the current permanent
+  // route, within a native conversation turn; never use this as delivery evidence.
+  return (
+    conversationIdFromUrl(location.href) === conversationId &&
+    !assistantMessageKey(el, "").startsWith("text:")
+  );
 }
 
 export function lastUserMessageText(): string | null {

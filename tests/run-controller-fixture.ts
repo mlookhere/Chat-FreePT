@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   queryGuideTarget: vi.fn(),
   scanPageSignals: vi.fn(),
   completedCheckpoint: vi.fn(),
+  latestRepository: vi.fn(),
   lastAssistantMessage: vi.fn(),
   lastBoundUserMessage: vi.fn(),
   lastUserMessageText: vi.fn(),
@@ -86,6 +87,7 @@ vi.mock("../src/common/storage", () => ({
 
 vi.mock("../src/content/transcript", () => ({
   completedCheckpoint: mocks.completedCheckpoint,
+  latestRepository: mocks.latestRepository,
   lastAssistantMessage: mocks.lastAssistantMessage,
   lastBoundUserMessage: mocks.lastBoundUserMessage,
   lastMessageRole: mocks.lastMessageRole,
@@ -201,6 +203,7 @@ beforeEach(() => {
   mocks.queryGuideTarget.mockReset().mockReturnValue(null);
   mocks.scanPageSignals.mockReset().mockReturnValue(null);
   mocks.completedCheckpoint.mockReset().mockReturnValue(null);
+  mocks.latestRepository.mockReset().mockReturnValue(null);
   mocks.lastAssistantMessage.mockReset().mockReturnValue(null);
   mocks.lastBoundUserMessage.mockReset().mockReturnValue(null);
   mocks.lastUserMessageText.mockReset().mockReturnValue(null);

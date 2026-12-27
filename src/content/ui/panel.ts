@@ -5,7 +5,7 @@ import { captureNativeDraft, clearNativeDraft, type NativeDraft } from "../compo
 import type { DiagnosticsStatus } from "../diagnostics";
 import { isExtensionContextInvalidated } from "../extension-context";
 import { query, queryGuideTarget } from "../selectors";
-import { completedCheckpoint, lastMessageRole, toolCallIndicatorVisible } from "../transcript";
+import { lastMessageRole, latestRepository, toolCallIndicatorVisible } from "../transcript";
 import { NativeComposerHost } from "./native-composer";
 import { OVERLAY_CSS, PANEL_CSS } from "./styles";
 import {
@@ -617,7 +617,9 @@ export class Panel {
 
   private startProject(nativeDraft?: NativeDraft): void {
     if (!this.canStart()) return;
-    const repo = normalizeRepositoryInput(this.refValue("reponame"));
+    const input = this.refValue("reponame").trim();
+    const checkpointRepo = latestRepository(this.lastConversationId);
+    const repo = normalizeRepositoryInput(input || checkpointRepo || "");
     if (!repo) {
       this.projectError("repo-error", "Enter a valid owner/repo or root GitHub repository URL.");
       return;
@@ -626,8 +628,6 @@ export class Panel {
       this.projectError("brief-error", "Current ChatGPT turn is active. Start when it finishes.");
       return;
     }
-    const checkpoint = completedCheckpoint(this.lastConversationId);
-    const checkpointRepo = checkpoint?.marker?.repo;
     if (checkpointRepo && checkpointRepo.toLowerCase() !== repo.toLowerCase()) {
       this.projectError("repo-error", "This conversation has a different repository checkpoint.");
       return;
