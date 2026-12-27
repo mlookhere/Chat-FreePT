@@ -640,6 +640,37 @@ describe("native composer exclusions", () => {
 });
 
 describe("conversation repository setup", () => {
+  it("starts an existing project from its status block without manual repository entry", () => {
+    onboardingDone();
+    const onEvent = vi.fn();
+    const panel = makePanel({ onEvent });
+    panel.render(newRunState("conversation-1", 1));
+    panel.toggle(true);
+    const transcript = document.createElement("section");
+    transcript.setAttribute("data-chatgpt-conversation-selection-target", "conversation-1");
+    transcript.innerHTML = '<div data-message-author-role="assistant"><pre><code></code></pre></div>';
+    transcript.querySelector("code")!.textContent = [
+      "CHATFREEPT_STATUS: Testing",
+      "V: 1",
+      "PHASE: Testing",
+      "REPO: mlookhere/Chat-FreePT",
+      "ITEM: Conversation reliability",
+      "NOTE: Validate live rollover",
+    ].join("\n");
+    document.querySelector("#thread")!.prepend(transcript);
+
+    overlayHost().querySelector<HTMLButtonElement>('[data-action="start"]')?.click();
+
+    expect(onEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "USER_START",
+        repoName: "mlookhere/Chat-FreePT",
+        resumeExisting: true,
+      }),
+    );
+  });
+
+
   it("normalizes a repository URL and starts planning against that exact repo", () => {
     onboardingDone();
     const onEvent = vi.fn();

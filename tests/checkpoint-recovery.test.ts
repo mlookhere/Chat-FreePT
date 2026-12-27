@@ -77,6 +77,23 @@ describe("repository discovery", () => {
     expect(completedCheckpoint("c1")).toBeNull();
   });
 
+  it("prefills from a legacy permanent route without restoring a checkpoint", () => {
+    fixture();
+    const original = location.href;
+    const id = "12345678-1234-1234-1234-123456789abc";
+    try {
+      history.replaceState(null, "", "/c/" + id);
+      document
+        .querySelector("[data-rail-chat-transcript]")!
+        .removeAttribute("data-chatgpt-conversation-selection-target");
+      expect(latestRepository(id)).toBe("owner/project");
+      expect(latestRepository("foreign")).toBeNull();
+      expect(completedCheckpoint(id)).toBeNull();
+    } finally {
+      history.replaceState(null, "", original);
+    }
+  });
+
   it("rejects foreign or unfinished transcript evidence", () => {
     fixture();
     expect(latestRepository("c2")).toBeNull();
