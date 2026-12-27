@@ -68,6 +68,8 @@ export interface RunState {
   idea: string;
   /** Initial plan has not reached the durable pre-send boundary. */
   initialPlanPending?: true;
+  /** Initial prompt attaches to an established conversation instead of creating a new plan. */
+  resumeExisting?: true;
   repoMode: RepoMode;
   /** Legacy repository input retained for v1 persisted-run compatibility. */
   repoName: string;

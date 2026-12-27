@@ -499,6 +499,21 @@ describe("state machine recovery and user control", () => {
     expect(second.state.errorCode).toBe("marker-missing");
   });
 
+  it("allows explicit recovery from missing status without pretending a reply is streaming", () => {
+    const failed = {
+      ...toStreaming(start()),
+      status: "error" as const,
+      errorCode: "marker-missing" as const,
+      nudges: 1,
+    };
+    const resumed = reduce(failed, { type: "USER_RESUME", resumeMode: "recover" }, settings);
+    expect(resumed.state.status).toBe("inserting");
+    expect(resumed.state.repo).toBe("o/r");
+    expect(resumed.state.errorCode).toBeUndefined();
+    expect(resumed.effects).toContainEqual({ do: "insertAndSend", kind: "nudge" });
+    expect(resumed.effects.some((effect) => effect.do === "reconcile")).toBe(false);
+  });
+
   it("a successful marker resets the nudge counter", () => {
     let state = toStreaming(start());
     state = reduce(state, { type: "REPLY_COMPLETE", marker: null, text: "" }, settings).state;

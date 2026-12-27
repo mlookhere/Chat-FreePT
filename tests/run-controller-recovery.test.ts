@@ -13,6 +13,31 @@ import {
   type Controller,
 } from "./run-controller-fixture";
 
+describe("RunController repository discovery", () => {
+  it("prefills an idle repository without sending or replacing the project brief", async () => {
+    vi.useFakeTimers();
+    const controller = makeController({ ...newRunState("c1", 1), idea: "Retain this brief" });
+    mocks.latestRepository.mockReturnValue("mlookhere/Chat-FreePT");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(controller.state.repoName).toBe("mlookhere/Chat-FreePT");
+    expect(controller.state.idea).toBe("Retain this brief");
+    expect(controller.state.status).toBe("idle");
+    expect(controller.state.repo).toBeUndefined();
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("never replaces a manually entered repository", async () => {
+    vi.useFakeTimers();
+    const controller = makeController({ ...newRunState("c1", 1), repoName: "owner/selected" });
+    mocks.latestRepository.mockReturnValue("owner/other");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(controller.state.repoName).toBe("owner/selected");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+});
+
 describe("RunController recovery and disposal", () => {
   it("accepts a user reply after NEEDS_INPUT and re-enters streaming", async () => {
     const controller = makeController(streamingState());
@@ -1182,6 +1207,27 @@ describe("manual checkpoint resume", () => {
     controller.dispatch({ type: "USER_RESUME" });
     expect(controller.state.status).toBe("cooldown");
     expect(controller.state.lastLifecycleSignal).toBe("checkpoint-resumed");
+    controller.dispose();
+  });
+
+  it.each([false, true])("attaches after a native user send (Stop visible: %s)", async (busy) => {
+    const controller = waitingController();
+    mocks.lastMessageRole.mockReturnValue("user");
+    mocks.lastUserMessageText.mockReturnValue("Here is the requested answer");
+    watcher().streaming = busy;
+    controller.dispatch({ type: "USER_RESUME" });
+    expect(controller.state.status).toBe("streaming");
+    expect(controller.state.lastUserText).toBe("Here is the requested answer");
+    expect(controller.state.replyBaselineAssistantKey).toBe("old");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
+
+    watcher().streaming = false;
+    mocks.lastMessageRole.mockReturnValue("assistant");
+    mocks.lastAssistantMessage.mockReturnValue({ key: "new", text: "CHATFREEPT_STATUS: Continue" });
+    controller.reconcile();
+    await flushAsync();
+    expect(controller.state.status).toBe("cooldown");
+    expect(mocks.clickSend).not.toHaveBeenCalled();
     controller.dispose();
   });
 

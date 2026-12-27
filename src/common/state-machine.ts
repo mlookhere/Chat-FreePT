@@ -10,11 +10,22 @@ import type {
 } from "./types";
 
 export type MachineEvent =
-  | { type: "USER_START"; idea: string; repoMode: RepoMode; repoName: string }
+  | {
+      type: "USER_START";
+      idea: string;
+      repoMode: RepoMode;
+      repoName: string;
+      resumeExisting?: true;
+    }
   | { type: "USER_UPDATE_DRAFT"; idea: string; repoName: string }
   | { type: "USER_START_DEVELOPMENT" }
   | { type: "USER_PAUSE" }
-  | { type: "USER_RESUME"; lastUserText?: string; resumeMode?: "continue" | "wait" }
+  | {
+      type: "USER_RESUME";
+      lastUserText?: string;
+      resumeMode?: "continue" | "wait" | "recover" | "attach" | "handoff";
+      baselineAssistantKey?: string;
+    }
   | { type: "USER_STOP" }
   | { type: "USER_NEW_PROJECT" }
   | { type: "USER_REPLY"; text: string }
@@ -412,9 +423,11 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   state.repo = lockedRepo;
   state.repoMode = "existing";
   state.repoName = lockedRepo;
-  state.phase = "planning";
+  state.phase = event.resumeExisting ? "developing" : "planning";
   state.status = "inserting";
   state.idea = event.idea;
+  if (event.resumeExisting) state.resumeExisting = true;
+  else delete state.resumeExisting;
   state.initialPlanPending = true;
   state.lastUserText = event.idea.trim();
   state.autoSends = 0;
@@ -428,7 +441,7 @@ function startRun(ctx: ReduceContext, event: StartEvent): boolean {
   delete state.lastLifecycleSignal;
   delete state.errorCode;
   delete state.pauseReason;
-  note(ctx, "info", "Planning started");
+  note(ctx, "info", event.resumeExisting ? "Existing conversation attached" : "Planning started");
   ctx.effects.push({ do: "insertAndSend", kind: "plan" }, { do: "badge", text: "RUN" });
   return true;
 }
@@ -471,6 +484,11 @@ function resumeRun(
   const state = ctx.state;
   if (!canResumeRun(state)) return false;
   if (resumeDeferredReply(ctx)) return true;
+  if (event.resumeMode === "attach") return attachNativeReply(ctx, event);
+  if (event.resumeMode === "handoff") {
+    state.handoffPending = true;
+    return startConversationHandoff(ctx);
+  }
   if (state.initialPlanPending) return resumeInitialPlan(ctx, event.resumeMode);
   if (event.resumeMode === "wait" && state.status === "awaiting_user") {
     state.pauseReason = "No new reply detected. Send your answer in chat, then resume.";
@@ -483,7 +501,41 @@ function resumeRun(
   delete state.pauseReason;
   delete state.errorCode;
 
-  if (event.resumeMode === "continue" && isContinuablePhase(state)) {
+  if (event.resumeMode === "wait") return reconcileResumedRun(ctx);
+  if (resumeCheckpoint(ctx, event.resumeMode)) return true;
+  if (event.resumeMode === "recover" && isContinuablePhase(state)) {
+    state.nudges = 1;
+    state.status = "inserting";
+    note(ctx, "info", "Resumed — requesting a fresh verified status");
+    ctx.effects.push({ do: "insertAndSend", kind: "nudge" }, { do: "badge", text: "RUN" });
+    return true;
+  }
+  return reconcileResumedRun(ctx);
+}
+
+function attachNativeReply(
+  ctx: ReduceContext,
+  event: Extract<UserEvent, { type: "USER_RESUME" }>,
+): boolean {
+  const state = ctx.state;
+  const text = event.lastUserText?.trim();
+  if (text) state.lastUserText = text;
+  if (event.baselineAssistantKey) state.replyBaselineAssistantKey = event.baselineAssistantKey;
+  if (state.phase === "testing") state.phase = "developing";
+  delete state.initialPlanPending;
+  delete state.pauseReason;
+  delete state.errorCode;
+  if (state.handoffPending) state.handoffPending = false;
+  state.lastLifecycleSignal = "generation-start";
+  return reconcileResumedRun(ctx);
+}
+
+function resumeCheckpoint(
+  ctx: ReduceContext,
+  mode: Extract<UserEvent, { type: "USER_RESUME" }>["resumeMode"],
+): boolean {
+  const state = ctx.state;
+  if (mode === "continue" && isContinuablePhase(state)) {
     state.lastLifecycleSignal = "checkpoint-resumed";
     note(ctx, "info", "Resumed from the completed checkpoint");
     handleContinue(ctx);
@@ -503,7 +555,11 @@ function resumeRun(
     return true;
   }
 
-  state.status = "streaming";
+  return false;
+}
+
+function reconcileResumedRun(ctx: ReduceContext): boolean {
+  ctx.state.status = "streaming";
   note(ctx, "info", "Resumed — re-checking conversation state");
   ctx.effects.push({ do: "reconcile" }, { do: "badge", text: "RUN" });
   return true;
@@ -514,7 +570,7 @@ function resumeInitialPlan(
   mode: Extract<UserEvent, { type: "USER_RESUME" }>["resumeMode"],
 ): boolean {
   const state = ctx.state;
-  if (mode === "wait" || state.phase !== "planning") return false;
+  if (mode === "wait" || !isContinuablePhase(state)) return false;
   state.status = "inserting";
   state.lastUserText = state.idea.trim();
   delete state.pauseReason;
@@ -544,6 +600,7 @@ function resumeDeferredReply(ctx: ReduceContext): boolean {
 function isRestoredCheckpoint(state: RunState): boolean {
   return (
     state.lastLifecycleSignal === "checkpoint-restored" ||
+    state.lastLifecycleSignal === "checkpoint-resumed" ||
     state.lastLifecycleSignal === "queue-delivery-resolved"
   );
 }
@@ -933,10 +990,16 @@ const RESTORABLE_PHASES = new Set<string>(["planning", "developing", "testing", 
 
 function restoreCheckpoint(ctx: ReduceContext, marker: Marker, key: string): boolean {
   const state = ctx.state;
-  if (state.status !== "idle" || state.repo || state.idea || state.repoName) return false;
+  if (state.status !== "idle" || state.repo || state.idea) return false;
   const repo = normalizeRepositoryInput(marker.repo ?? "");
   const phase = marker.phase?.toLowerCase().replaceAll(" ", "_");
   if (!repo || marker.version !== 1 || !marker.item || !marker.note) return false;
+  if (
+    state.repoName &&
+    normalizeRepositoryInput(state.repoName)?.toLowerCase() !== repo.toLowerCase()
+  ) {
+    return false;
+  }
   if (!phase || !RESTORABLE_PHASES.has(phase)) return false;
 
   state.repo = repo;
