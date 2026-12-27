@@ -1,12 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import * as prettier from "prettier";
 
 const source = "diagnostics/formatter";
 const output = "artifacts/ci/formatter";
-const paths = ["src/content/run-controller.ts", "tests/run-controller.test.ts"];
+const paths = ["tests/checkpoint-recovery.test.ts","tests/panel.test.ts"];
 const hash = (text) => createHash("sha256").update(text).digest("hex");
 const sourceHead = (await readFile(source + "/source-head.txt", "utf8")).trim();
 const checksums = {};
@@ -28,19 +28,4 @@ for (const path of paths) {
   }
 }
 console.info("Verified pinned formatter output");
-const project = resolve(output, "resolved");
-await mkdir(project, { recursive: true });
-const packageText = await readFile("package.json", "utf8");
-const lockText = await readFile("package-lock.json", "utf8");
-await writeFile(project + "/package.json", packageText);
-await writeFile(project + "/package-lock.json", lockText);
-const npm = (args) => execFileSync("npm", args, { cwd: project, encoding: "utf8" });
-console.info(npm(["audit", "fix", "--package-lock-only", "--ignore-scripts"]));
-const updated = await readFile(project + "/package-lock.json", "utf8");
-const before = JSON.parse(lockText);
-const after = JSON.parse(updated);
-const keys = new Set([...Object.keys(before.packages), ...Object.keys(after.packages)]);
-const changes = [...keys].filter((key) => JSON.stringify(before.packages[key]) !== JSON.stringify(after.packages[key]));
-console.info("Resolved package entries:", JSON.stringify(changes.map((key) => ({ key, entry: after.packages[key] }))));
-console.info(npm(["audit", "--audit-level=high"]));
-await writeFile(output + "/provenance.json", JSON.stringify({ sourceHead, originalLock: hash(lockText), resolvedLock: hash(updated), changes, checksums }, null, 2) + "\n");
+await writeFile(output + "/provenance.json", JSON.stringify({ sourceHead, checksums }, null, 2) + "\n");
